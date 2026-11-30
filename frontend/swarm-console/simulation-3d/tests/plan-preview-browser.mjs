@@ -72,6 +72,7 @@ try {
       return twin;
     };
     const state = () => frame().evaluate(() => window.SwarmSimulationBridge.getState());
+    const telemetry = () => frame().evaluate(() => window.SwarmSimulationBridge.getTelemetryEvidence());
     const send = (type, payload) => page.evaluate(({ type, payload, target }) => {
       document.querySelector("#twin").contentWindow.postMessage({ type, payload }, target);
     }, { type, payload, target: childOrigin });
@@ -105,12 +106,21 @@ try {
     assert.equal(await page.frameLocator("#twin").locator("#goto-actions").isVisible(), false);
     if (name === "plan-first") {
       assert.equal((await state()).vehicleCount, 0);
+      assert.equal((await telemetry()).accepted_snapshot, null);
       await sendPose([12, 18, -5], true, 0);
     }
+    const stale = await telemetry();
+    assert.equal(stale.accepted_snapshot.source.label, "FIXTURE ONLY");
+    assert.equal(stale.vehicles.find(v => v.node_id === "UAV-02").position_status, "displayed_last_known");
     await page.clock.fastForward(600);
     await sendPose([3, 9, -2], false, 1);
     const measured = (await state()).alignment;
     assert.equal(measured[1].position.eastM, 9);
+    const observed = await telemetry();
+    assert.equal(observed.vehicles.length, 3);
+    const subject = observed.vehicles.find(v => v.node_id === "UAV-02");
+    assert.equal(subject.displayed_position_enu_m.east_m, 9);
+    assert.equal(subject.position_status, "displayed_fresh");
     assert.equal((await state()).planPreview.expiresAtMs, preview.expires_at_ms);
 
     const canvas = page.frameLocator("#twin").locator("#cesium-container canvas").first();

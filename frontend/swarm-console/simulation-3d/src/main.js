@@ -49,6 +49,7 @@ import { QINGLAN_SCENE, RECON_SCENE } from "./scene-alignment.js";
 import { createReferenceScene, REFERENCE_VIEW } from "./reference-scene.js";
 import { createParentMessageHandler } from "./parent-bridge.js";
 import { PlanPreviewLayer } from "./plan-preview-layer.js";
+import { telemetryEvidence } from "./telemetry-evidence.js";
 import {
   RuntimeVehicleSnapshotPoller,
   VehicleSnapshotState,
@@ -1293,6 +1294,9 @@ const bridge = Object.freeze({
   useDemo,
   selectVehicle: setSelectedVehicle,
   focusScene,
+  getTelemetryEvidence() {
+    return telemetryEvidence(snapshotState.scene, latestSnapshot, snapshotState.statusAt(), vehicleLayer);
+  },
   getState() {
     planPreviewLayer?.expire();
     return {

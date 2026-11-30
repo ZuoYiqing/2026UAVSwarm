@@ -245,6 +245,7 @@ export class VehicleLayer {
         routeEntity,
         trailPositions,
         worldPosition,
+        displayedPosition: worldPosition ? vehicle.position : null,
         lastTrailTimestampMs: trailPositions.length ? timestampMs : null,
         markerKey: `${vehicle.vehicleType}:${colorCss}`,
       };
@@ -259,6 +260,7 @@ export class VehicleLayer {
       }
       if (!freezePose && worldPosition) {
         record.worldPosition = worldPosition;
+        record.displayedPosition = vehicle.position;
         record.entity.position = worldPosition;
         record.entity.orientation = orientationAt(worldPosition, vehicle);
         record.entity.billboard.rotation = -CesiumMath.toRadians(
