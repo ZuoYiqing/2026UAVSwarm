@@ -1,4 +1,5 @@
 const http = require("node:http");
+const { handlePlanDryRun } = require("./plan-dry-run-server.js");
 
 const port = Number(process.env.FIXTURE_RUNTIME_PORT || 8876);
 const actions = [];
@@ -23,6 +24,7 @@ function write(response, status, payload) {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Headers": "Content-Type",
     "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+    "Cache-Control": "no-store",
     "Content-Type": "application/json",
   });
   response.end(JSON.stringify(payload));
@@ -63,6 +65,9 @@ const server = http.createServer(async (request, response) => {
   if (request.method === "OPTIONS") return write(response, 204, {});
   const url = new URL(request.url, `http://127.0.0.1:${port}`);
   const path = url.pathname;
+  if (path === "/api/test/plan-candidate" || path === "/api/test/plan-dry-run") {
+    return handlePlanDryRun(request, response, url, readBody, write);
+  }
   if (path === "/api/test/scenario" && request.method === "POST") {
     testScenario = (await readBody(request)).scenario || "normal";
     return write(response, 200, { scenario: testScenario });

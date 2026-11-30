@@ -69,7 +69,7 @@
   }
 
   async function request(path, options = {}) {
-    const baseUrl = getConfiguredBaseUrl().replace(/\/+$/, "");
+    const baseUrl = (options.baseUrl ?? getConfiguredBaseUrl()).replace(/\/+$/, "");
     const url = `${baseUrl}${path}`;
     const controller = new AbortController();
     const timeoutMs = options.timeoutMs || DEFAULT_TIMEOUT_MS;
@@ -144,6 +144,12 @@
     });
   }
 
+  function planDryRunRequest(path, options = {}) {
+    const configured = Number(new URLSearchParams(global.location?.search).get("planDryRunPort"));
+    const port = Number.isInteger(configured) && configured > 0 && configured < 65536 ? configured : 8876;
+    return request(path, { ...options, baseUrl: `http://127.0.0.1:${port}/api/test` });
+  }
+
   global.SwarmRuntimeApi = {
     getConfiguredBaseUrl,
     setConfiguredBaseUrl,
@@ -165,6 +171,13 @@
       timeoutMs: landTimeoutMs(body),
     }),
     planMission,
+    planDryRun: {
+      candidate: () => planDryRunRequest("/plan-candidate"),
+      start: (planId, operatorId) => planDryRunRequest("/plan-dry-run", {
+        method: "POST", body: { plan_id: planId, operator_id: operatorId, decision: "approve", mode: "dry_run" },
+      }),
+      status: (runId) => planDryRunRequest(`/plan-dry-run?run_id=${encodeURIComponent(runId)}`),
+    },
     replayLast: (n = 20) => request(`/replay?n=${encodeURIComponent(n)}`),
     capabilities: () => request("/capabilities"),
     events: (n = 50) => request(`/events?n=${encodeURIComponent(n)}`),

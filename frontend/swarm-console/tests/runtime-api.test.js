@@ -40,6 +40,28 @@ function response(payload, status = 200) {
   };
 }
 
+test("plan dry run uses the loopback fixture API independently of the configured Runtime", async () => {
+  const requests = [];
+  const runtime = loadApi(async (url, { method, body }) => {
+    requests.push({ url, method, body: body && JSON.parse(body) });
+    return response({});
+  }, { location: { search: "?planDryRunPort=18876" } });
+  try {
+    runtime.api.setConfiguredBaseUrl("http://localhost:8765/api");
+    await runtime.api.planDryRun.candidate();
+    await runtime.api.planDryRun.start("fixture-plan", "qa");
+    await runtime.api.planDryRun.status("fixture-run");
+    assert.deepEqual(requests, [
+      { url: "http://127.0.0.1:18876/api/test/plan-candidate", method: "GET", body: undefined },
+      { url: "http://127.0.0.1:18876/api/test/plan-dry-run", method: "POST",
+        body: { plan_id: "fixture-plan", operator_id: "qa", decision: "approve", mode: "dry_run" } },
+      { url: "http://127.0.0.1:18876/api/test/plan-dry-run?run_id=fixture-run", method: "GET", body: undefined },
+    ]);
+  } finally {
+    runtime.restore();
+  }
+});
+
 test("request deadline covers a stalled response body", async () => {
   const runtime = loadApi(async (_url, options) => ({ ok: true, status: 200,
     text: () => new Promise((_resolve, reject) => {

@@ -1253,6 +1253,10 @@ a.button {
 .planning-algorithm { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .planning-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .planning-table { overflow: auto; }
+.dry-run-table { min-width: 30rem; }
+.dry-run-table th, .dry-run-table td { vertical-align: top; white-space: normal; }
+.dry-run-table :is(th, td):nth-child(-n+3) { white-space: nowrap; }
+.dry-run-steps { margin: 0; padding-inline-start: 1.3em; }
 .plan-preview-fields {
   display: grid;
   grid-template-columns: minmax(0, max-content) minmax(0, 1fr);

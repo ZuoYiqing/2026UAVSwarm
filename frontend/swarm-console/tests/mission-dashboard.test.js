@@ -581,6 +581,90 @@ function inspectionConsole() {
   };
 }
 
+function dryRunConsole() {
+  const assignments = [1, 2, 3].map((id) => ({ task_id: `T${id}`, node_id: `UAV-0${id}` }));
+  const steps = assignments.map(({ task_id, node_id }, i) => ({
+    step_id: `${task_id}-goto`, node_id, action_type: "goto", params: { north_m: i, east_m: 1, down_m: -1 },
+  }));
+  const { scene_id, map_version } = inspection.plan;
+  const plan = { plan_id: "dry-run-plan", scene_id, map_version, steps };
+  const candidate = { result: "validated", mode: "dry_run", execution_authorized: false,
+    snapshot_id: "dry-run-snapshot", plan, assignments,
+  };
+  const receipt = {
+    result: "completed", execution_mode: "dry_run", execution_authorized: false,
+    plan_id: plan.plan_id, scene_id, map_version, run_id: "dry-run-receipt",
+    step_outcomes: steps.map(({ step_id }) => ({ step_id, status: "succeeded" })),
+  };
+  const submissions = [];
+  const api = {
+    candidate: async () => candidate,
+    start: async (...values) => { submissions.push(values); return receipt; },
+  };
+  const h = harness(undefined, { planDryRun: api });
+  h.run('setPage("planning")');
+  return { ...h, candidate, receipt, submissions };
+}
+
+test("the offline candidate requires an operator and renders separate step and waypoint receipts", async () => {
+  const h = dryRunConsole();
+  assert.match(h.run("planningPage()"), /CANDIDATE_UNAVAILABLE/);
+  await h.run('confirmFixtureExecution("operator")');
+  assert.deepEqual(h.submissions, []);
+  await h.run("validateFixtureCandidate()");
+  const html = () => h.html("mission-fixture-candidate");
+  assert.equal((html().match(/<tr><th scope="row">/g) ?? []).length, 3);
+  assert.match(html(), /id="plan-dry-run-confirm"[^>]* disabled>/s);
+  await h.run('confirmFixtureExecution(" ")');
+  assert.match(html(), /OPERATOR_ID_REQUIRED/);
+  assert.deepEqual(h.submissions, []);
+  h.slots.set("plan-dry-run-confirm", { disabled: true });
+  h.listeners.input({ target: { hasAttribute: (name) => name === "data-plan-dry-run-operator", value: "qa" } });
+  assert.equal(h.slots.get("plan-dry-run-confirm").disabled, false);
+  await h.run('confirmFixtureExecution(" qa ")');
+  assert.deepEqual(h.submissions, [[h.candidate.plan.plan_id, "qa"]]);
+  assert.equal((html().match(/PASS/g) ?? []).length, 3);
+  assert.match(h.html("mission-fixture-progress"), /航点步骤 3 \/ 3 · 实测到达未验证/);
+});
+
+test("a rejected dry-run candidate clears earlier assignments and a mismatched receipt cannot advance progress", async () => {
+  const h = dryRunConsole();
+  await h.run("validateFixtureCandidate()");
+  h.api.planDryRun.candidate = async () => ({ result: "blocked", reason_code: "MAP_MISMATCH", message: "地图版本不匹配" });
+  await h.run("validateFixtureCandidate()");
+  assert.match(h.html("mission-fixture-candidate"), /MAP_MISMATCH · 地图版本不匹配/);
+  assert.doesNotMatch(h.html("mission-fixture-candidate"), /UAV-01/);
+  await h.run('confirmFixtureExecution("qa")');
+  assert.deepEqual(h.submissions, []);
+
+  h.api.planDryRun.candidate = async () => h.candidate;
+  await h.run("validateFixtureCandidate()");
+  h.api.planDryRun.start = async () => ({ ...h.receipt, scene_id: "different-scene" });
+  await h.run('confirmFixtureExecution("qa")');
+  assert.match(h.html("mission-fixture-candidate"), /DRY_RUN_RECEIPT_MISMATCH/);
+  assert.equal(h.html("mission-fixture-progress"), "");
+});
+
+test("dry-run progress shows the current node action and reports the failed step without counting its waypoint", async () => {
+  const h = dryRunConsole();
+  await h.run("validateFixtureCandidate()");
+  const [first, second] = h.receipt.step_outcomes;
+  h.api.planDryRun.start = async () => ({ ...h.receipt, result: "running",
+    step_outcomes: [first, { ...second, status: "running" }],
+  });
+  h.api.planDryRun.status = async () => ({ ...h.receipt, result: "failed", reason_code: "step_failed",
+    step_outcomes: [first, { ...second, status: "failed", reason_code: "SIMULATED_STEP_FAILED" }],
+  });
+  const pending = h.run('confirmFixtureExecution("qa")');
+  await new Promise(setImmediate);
+  assert.match(h.html("mission-fixture-candidate"), /飞往航点 · 当前动作/);
+  assert.match(h.html("mission-fixture-progress"), /执行中 · 步骤 1 \/ 3 · 航点步骤 1 \/ 3/);
+  h.timers.find(({ ms }) => ms === 200).callback();
+  await pending;
+  assert.match(h.html("mission-fixture-candidate"), /FAIL · SIMULATED_STEP_FAILED/);
+  assert.match(h.html("mission-fixture-progress"), /失败 · step_failed · 步骤 1 \/ 3 · 航点步骤 1 \/ 3/);
+});
+
 test("the preview sends only validated fixture waypoints to the current twin and clears without an execution", async () => {
   const h = inspectionConsole();
   const sent = [];

@@ -25,6 +25,7 @@ const fixtureReceiptNames = new Map([
 ]);
 // The browser Runtime API provides no plan-write transport. Tests inject this adapter in memory.
 const missionFixture = window.SwarmRuntimeApi?.missionFixture;
+const planDryRun = window.SwarmRuntimeApi?.planDryRun;
 const FIXTURE_PLAN_PREVIEW_TTL_MS = 60_000;
 let fixturePreviewFrame = null;
 const pageParams = new URL(window.location?.href || "http://127.0.0.1:5178/").searchParams;
@@ -655,7 +656,8 @@ function simulationOrigin() {
 }
 
 function fixturePlanPreviewPage() {
-  return Boolean(missionFixture) && !stageMode && state.page === "twin";
+  const draft = state.fixturePlan;
+  return Boolean(missionFixture || draft.plan || draft.validating) && !stageMode && state.page === "twin";
 }
 
 function currentFixturePlanPreview() {
@@ -1564,7 +1566,7 @@ function planningPage() {
       </div>
       <div class="grid">
         <div id="template-plan-preview" class="grid" aria-live="polite">${templatePlanPreview()}</div>
-        ${panel("可校验计划候选", missionFixture ? `
+        ${panel("可校验计划候选", missionFixture || planDryRun ? `
           <div id="mission-fixture-candidate" aria-live="polite">${fixtureCandidateContent()}</div>
           <div id="mission-fixture-progress" aria-live="polite">${fixtureProgressContent()}</div>`
           : '<p class="small">等待算法提供校验过的载具分工、航点和场景版本。收到后才可进入人工确认与执行。</p>')}
@@ -1768,8 +1770,10 @@ function setTemplatePlanObjective(value) {
   const draft = state.templatePlan;
   if (draft.inFlight || state.fixturePlan.executing || draft.objective === value) return;
   draft.objective = value;
-  setFixturePlanDraft();
-  renderFixtureCandidate();
+  if (missionFixture) {
+    setFixturePlanDraft();
+    renderFixtureCandidate();
+  }
   const input = document.getElementById("template-plan-objective");
   if (input && input.value !== value) input.value = value;
   if (draft.reply || draft.error) {
@@ -1784,6 +1788,7 @@ function useTemplatePlanExample() {
 }
 
 function fixtureCandidateContent() {
+  if (!missionFixture) return dryRunCandidateContent();
   const { plan, validating, executing, submitted, operatorId, receipt, error } = state.fixturePlan;
   const actions = plan?.steps.map(step => {
     const { north_m, east_m, down_m } = step.params ?? {};
@@ -1807,8 +1812,77 @@ function fixtureCandidateContent() {
     ${error ? `<p class="inline-error">${esc(error)}</p>` : ""}`;
 }
 
+function dryRunActionLabel(step) {
+  const { altitude_m, hold_s } = step.params ?? {};
+  if (step.action_type === "takeoff") return `起飞 ${altitude_m} m`;
+  if (step.action_type === "goto") return "飞往航点";
+  if (step.action_type === "hold_position") return `保持位置 ${hold_s} 秒`;
+  return "降落";
+}
+
+const dryRunActionCriteria = new Map([
+  ["takeoff", "高度进入容差"], ["goto", "同节点位置到达"],
+  ["hold_position", "位置持续在容差内"], ["land", "落地且解除武装"],
+]);
+
+function dryRunCandidateContent() {
+  const { plan, candidate, validating, executing, submitted, operatorId, receipt, error } = state.fixturePlan;
+  const rows = candidate?.assignments.map(({ task_id, node_id }) => {
+    const steps = plan.steps.filter((step) => step.node_id === node_id);
+    const { north_m, east_m, down_m } = steps.find((step) => step.action_type === "goto").params;
+    const done = steps.filter((step) =>
+      receipt?.step_outcomes.some((outcome) => outcome.step_id === step.step_id && outcome.status === "succeeded")
+    ).length;
+    const actions = steps.map((step) => {
+      const outcome = receipt?.step_outcomes.find(({ step_id }) => step_id === step.step_id);
+      const status = { succeeded: "PASS", running: executing ? "当前动作" : "最后收到的动作", failed: "FAIL", blocked: "受阻" }[outcome?.status]
+        || (receipt?.result === "running" || executing ? "等待" : "未演习");
+      const code = outcome?.status === "failed" || outcome?.status === "blocked"
+        ? ` · ${outcome.reason_code || "DRY_RUN_STEP_REASON_UNREPORTED"}` : "";
+      return `<li>${esc(dryRunActionLabel(step))}${receipt || executing ? ` · ${esc(status + code)}` : ""}</li>`;
+    });
+    return `<tr><th scope="row">${esc(task_id)}</th><td>${esc(node_id)}${receipt ? `<br><small>${done} / ${steps.length} 步</small>` : ""}</td>
+      <td>${esc(`(${north_m}, ${east_m}, ${down_m}) m`)}</td><td><ol class="dry-run-steps">${actions.join("")}</ol></td>
+      <td>${esc(steps.map((step) => dryRunActionCriteria.get(step.action_type)).join("、"))}</td></tr>`;
+  }).join("");
+  return `<div class="planning-actions">
+      <button class="button" type="button" onclick="validateFixtureCandidate()"${validating || executing ? " disabled" : ""}>
+        ${validating ? "校验中…" : "载入离线三机候选"}
+      </button>
+    </div>
+    ${plan ? `<p class="small">离线候选 · ${esc(plan.plan_id)} · ${esc(plan.scene_id)} / ${esc(plan.map_version)}<br>快照 ${esc(candidate.snapshot_id)}</p>
+      ${candidate.explanation || candidate.objective ? `<p class="small">${esc(candidate.explanation || candidate.objective)}</p>` : ""}
+      <div class="scroll">
+        <table class="table dry-run-table" aria-label="离线三机分工"><thead><tr><th scope="col">任务</th><th scope="col">载具</th>
+          <th scope="col">航点 N / E / D</th><th scope="col">动作序列与回执</th><th scope="col">预期完成判据</th></tr></thead>
+          <tbody>${rows}</tbody></table>
+      </div>` : error || validating ? "" : '<p class="small">CANDIDATE_UNAVAILABLE · 当前任务暂无在线候选。可载入算法侧的固定三机候选做离线演习。</p>'}
+    <p class="amber">仅 dry_run · 确认后进行步骤演习，未授权起飞。</p>
+    <div class="field"><label for="mission-fixture-operator">操作员 ID（operator_id）</label>
+      <input id="mission-fixture-operator" data-plan-dry-run-operator value="${esc(operatorId || "")}"${!plan || submitted ? " disabled" : ""}></div>
+    <button class="button primary" id="plan-dry-run-confirm" type="button"
+      onclick="confirmFixtureExecution(document.getElementById('mission-fixture-operator').value)"${!plan || !operatorId?.trim() || submitted ? " disabled" : ""}>
+      ${executing ? "等待演习回执…" : "确认执行（dry_run）"}
+    </button>
+    ${error ? `<p class="inline-error">${esc(error)}</p>` : ""}`;
+}
+
+function dryRunProgressContent({ plan, receipt, error }) {
+  if (!receipt) return "";
+  const passed = new Set(receipt.step_outcomes.filter(({ status }) => status === "succeeded").map(({ step_id }) => step_id));
+  const waypoints = plan.steps.filter(({ action_type }) => action_type === "goto");
+  const count = waypoints.filter(({ step_id }) => passed.has(step_id)).length;
+  const pass = ["running", "completed"].includes(receipt.result);
+  const label = error && receipt.result === "running" ? "回执中断 · 最后收到的进度"
+    : pass ? missionPhases.get(receipt.result)
+    : `${missionPhases.get(receipt.result)} · ${receipt.reason_code || "DRY_RUN_REASON_UNREPORTED"}`;
+  return `<p class="small">dry_run · ${esc(label)} · 步骤 ${passed.size} / ${plan.steps.length} · 航点步骤 ${count} / ${waypoints.length} · 实测到达未验证
+    <br>运行 ID ${esc(receipt.run_id)}</p>`;
+}
+
 function fixtureProgressContent() {
   const { plan, receipt } = state.fixturePlan;
+  if (!missionFixture) return dryRunProgressContent(state.fixturePlan);
   if (!receipt) return "";
   if (typeof receipt.run_id !== "string" || !receipt.run_id.trim()) {
     return '<p class="small">回执未提供运行 ID，无法关联本次任务进度。</p>';
@@ -1836,16 +1910,17 @@ function renderFixtureCandidate() {
   renderFixtureProgress();
 }
 
-function validFixtureCandidate(plan) {
+function validFixtureCandidate(plan, additionalActions = []) {
   if (typeof plan?.plan_id !== "string" || !plan.plan_id.trim()
     || plan.execution_authorized === true
     || plan.scene_id !== "simple_recon_v0_1" || plan.map_version !== "simple_recon_v0_1-map-1"
     || !Array.isArray(plan.steps) || !plan.steps.length) return false;
   const ids = new Set();
+  const actions = ["takeoff", "goto", "land", ...additionalActions];
   for (const step of plan.steps) {
     if (typeof step?.step_id !== "string" || !step.step_id.trim() || ids.has(step.step_id)
       || typeof step.node_id !== "string" || !step.node_id.trim()
-      || !["takeoff", "goto", "land"].includes(step.action_type)
+      || !actions.includes(step.action_type)
       || (step.status != null && !["pending", "ready"].includes(step.status))) return false;
     if (step.action_type === "goto" && !["north_m", "east_m", "down_m"].every(key => Number.isFinite(step.params?.[key]))) return false;
     ids.add(step.step_id);
@@ -1853,20 +1928,45 @@ function validFixtureCandidate(plan) {
   return plan.steps.some(step => step.action_type === "goto");
 }
 
+function validDryRunCandidate(candidate) {
+  if (candidate?.mode !== "dry_run" || candidate.execution_authorized !== false
+    || typeof candidate.snapshot_id !== "string" || !candidate.snapshot_id.trim()
+    || !validFixtureCandidate(candidate.plan, ["hold_position"])
+    || !Array.isArray(candidate.assignments) || candidate.assignments.length !== 3
+    || candidate.assignments.some((assignment) => !assignment || typeof assignment.task_id !== "string" || !assignment.task_id.trim())) return false;
+  const nodes = new Set(candidate.assignments.map((assignment) => assignment?.node_id));
+  return nodes.size === 3 && candidate.assignments.every(({ node_id }) =>
+    candidate.plan.steps.filter((step) => step.node_id === node_id && step.action_type === "goto").length === 1
+  ) && candidate.plan.steps.every((step) => nodes.has(step.node_id))
+    && new Set(candidate.assignments.map(({ task_id }) => task_id)).size === 3;
+}
+
+function dryRunError(payload, defaultCode, defaultMessage) {
+  const code = payload?.reason_code || payload?.failure_reason || defaultCode;
+  const detail = Array.isArray(payload?.violations)
+    ? payload.violations.map(({ kind, task_id, action, waypoint_id, reason_code }) =>
+      [kind, task_id, action, waypoint_id, reason_code].filter(Boolean).join(" / ")).filter(Boolean).join("，")
+    : "";
+  return [code, payload?.message || defaultMessage, detail].filter(Boolean).join(" · ");
+}
+
 async function validateFixtureCandidate() {
-  if (!missionFixture || stageMode || state.page !== "planning" || state.fixturePlan.validating || state.fixturePlan.submitted) return;
+  if ((!missionFixture && !planDryRun) || stageMode || state.page !== "planning" || state.fixturePlan.validating
+    || state.fixturePlan.executing || (missionFixture && state.fixturePlan.submitted)) return;
   const objective = state.templatePlan.objective.trim();
-  const draft = { validating: Boolean(objective) };
+  const draft = { validating: !missionFixture || Boolean(objective) };
   setFixturePlanDraft(draft);
-  if (!objective) draft.error = "请先填写任务目标";
+  if (!draft.validating) draft.error = "请先填写任务目标";
   renderFixtureCandidate();
-  if (!objective) return;
+  if (!draft.validating) return;
   try {
-    const candidate = await missionFixture.validateCandidate({ objective });
+    const candidate = await (missionFixture ? missionFixture.validateCandidate({ objective }) : planDryRun.candidate());
     if (state.fixturePlan !== draft) return;
-    if (candidate?.result === "validated" && validFixtureCandidate(candidate.plan)) {
+    const valid = missionFixture ? validFixtureCandidate(candidate?.plan) : validDryRunCandidate(candidate);
+    if (candidate?.result === "validated" && valid) {
       const plan = JSON.parse(JSON.stringify(candidate.plan));
       draft.plan = plan;
+      if (!missionFixture) draft.candidate = candidate;
       draft.preview = {
         version: "1.0", plan_id: plan.plan_id, scene_id: plan.scene_id, map_version: plan.map_version,
         frame: "scene_ned", expires_at_ms: Date.now() + FIXTURE_PLAN_PREVIEW_TTL_MS,
@@ -1879,21 +1979,49 @@ async function validateFixtureCandidate() {
       }, FIXTURE_PLAN_PREVIEW_TTL_MS);
       syncFixturePlanPreview();
     } else {
-      draft.error = candidate?.failure_reason || "缺少已校验的载具、航点或场景版本";
+      draft.error = missionFixture
+        ? candidate?.failure_reason || "缺少已校验的载具、航点或场景版本"
+        : dryRunError(candidate, "CANDIDATE_INVALID", "缺少已校验的三机分工、航点或场景版本。");
     }
   } catch (error) {
-    draft.error = `候选校验失败 · ${error.message}`;
+    draft.error = missionFixture ? `候选校验失败 · ${error.message}`
+      : dryRunError(error.payload, "CANDIDATE_UNAVAILABLE", "无法读取本地演习候选，请检查演习服务。");
   } finally {
     draft.validating = false;
     if (state.fixturePlan === draft) renderFixtureCandidate();
   }
 }
 
+async function receiveDryRun(draft) {
+  let receipt = await planDryRun.start(draft.plan.plan_id, draft.operatorId);
+  const runId = receipt?.run_id;
+  const stepIds = new Set(draft.plan.steps.map(({ step_id }) => step_id));
+  const deadline = Date.now() + 15_000;
+  while (true) {
+    const outcomes = receipt?.step_outcomes;
+    if (receipt?.plan_id !== draft.plan.plan_id || receipt.scene_id !== draft.plan.scene_id
+      || receipt.map_version !== draft.plan.map_version || typeof runId !== "string" || !runId
+      || receipt.run_id !== runId || receipt.execution_mode !== "dry_run" || receipt.execution_authorized !== false
+      || !missionPhases.has(receipt.result) || !Array.isArray(outcomes)
+      || outcomes.some((outcome) => !stepIds.has(outcome?.step_id) || !["running", "succeeded", "failed", "blocked"].includes(outcome.status))
+      || new Set(outcomes.map(({ step_id }) => step_id)).size !== outcomes.length
+      || (receipt.result === "completed" && (outcomes.length !== stepIds.size || outcomes.some(({ status }) => status !== "succeeded")))) {
+      throw Object.assign(new Error("回执与候选、运行或场景不一致。"), { code: "DRY_RUN_RECEIPT_MISMATCH" });
+    }
+    draft.receipt = receipt;
+    renderFixtureCandidate();
+    if (receipt.result !== "running") return;
+    if (Date.now() >= deadline) throw Object.assign(new Error("等待演习回执超时。"), { code: "DRY_RUN_TIMEOUT" });
+    await new Promise((resolve) => window.setTimeout(resolve, 200));
+    receipt = await planDryRun.status(runId);
+  }
+}
+
 async function confirmFixtureExecution(operatorId) {
   const draft = state.fixturePlan;
-  if (!missionFixture || stageMode || state.page !== "planning" || !draft.plan || draft.submitted) return;
+  if ((!missionFixture && !planDryRun) || stageMode || state.page !== "planning" || !draft.plan || draft.submitted) return;
   if (typeof operatorId !== "string" || !operatorId.trim()) {
-    draft.error = "请填写操作员 ID 后再确认";
+    draft.error = missionFixture ? "请填写操作员 ID 后再确认" : "OPERATOR_ID_REQUIRED · 请填写操作员 ID 后再确认。";
     renderFixtureCandidate();
     return;
   }
@@ -1904,12 +2032,17 @@ async function confirmFixtureExecution(operatorId) {
   renderFixtureCandidate();
   renderTemplatePlan();
   try {
+    if (!missionFixture) {
+      await receiveDryRun(draft);
+      return;
+    }
     const receipt = await missionFixture.execute({ plan: draft.plan, operator_id: draft.operatorId, decision: "approve" });
     if (receipt?.plan?.plan_id !== draft.plan.plan_id
       || !fixtureReceiptNames.has(receipt.result)) throw new Error("执行回执无法识别");
     draft.receipt = receipt;
   } catch (error) {
-    draft.error = `执行状态未知，请先核对 Runtime · ${error.message}`;
+    draft.error = missionFixture ? `执行状态未知，请先核对 Runtime · ${error.message}`
+      : dryRunError(error.payload, error.code || "DRY_RUN_RECEIPT_UNAVAILABLE", error.message);
   } finally {
     draft.executing = false;
     renderFixtureCandidate();
@@ -3234,6 +3367,11 @@ app.addEventListener("click", (event) => {
 
 app.addEventListener("input", (event) => {
   if (event.target.hasAttribute?.("data-template-plan-objective")) setTemplatePlanObjective(event.target.value);
+  if (event.target.hasAttribute?.("data-plan-dry-run-operator") && state.fixturePlan.plan && !state.fixturePlan.submitted) {
+    state.fixturePlan.operatorId = event.target.value;
+    const confirm = document.getElementById("plan-dry-run-confirm");
+    if (confirm) confirm.disabled = !event.target.value.trim();
+  }
   if (event.target.hasAttribute?.("data-semantic-live-objective")) setSemanticLiveObjective(event.target.value);
 });
 

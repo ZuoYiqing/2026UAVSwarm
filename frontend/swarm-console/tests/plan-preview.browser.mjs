@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { access, readFile } from "node:fs/promises";
+import { access, mkdir, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { resolve, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { publicSnapshot } from "../simulation-3d/tests/fixtures/public-snapshot.js";
 
 // Browser test with the real parent and a separately built three-dimensional
-// receiver. All HTTP responses are intercepted without a bound server.
+// receiver. The optional dry-run case contacts only the local fixture service.
 const consoleRoot = fileURLToPath(new URL("../", import.meta.url));
 assert.ok(process.env.UAVSWARM_TWIN_DIST, "UAVSWARM_TWIN_DIST must point to the receiver build.");
 const twinRoot = resolve(process.env.UAVSWARM_TWIN_DIST);
@@ -17,6 +17,8 @@ const { chromium } = createRequire(resolve(dependencies, "package.json"))("playw
 const consoleOrigin = "http://127.0.0.1:5178";
 const twinOrigin = "http://127.0.0.1:5179";
 const runtimeOrigin = "http://127.0.0.1:8765";
+const dryRunPort = process.env.UAVSWARM_PLAN_DRY_RUN_PORT;
+const dryRunOrigin = dryRunPort ? `http://127.0.0.1:${dryRunPort}` : null;
 const fixture = JSON.parse(await readFile(new URL("./fixtures/equipment-inspection-lifecycle.json", import.meta.url), "utf8"));
 const replacement = { ...fixture.plan, plan_id: fixture.plan.plan_id + "-replacement",
   steps: fixture.plan.steps.filter(step => step.step_id !== "goto-0") };
@@ -78,9 +80,11 @@ const browser = await chromium.launch({
   channel: process.env.UAVSWARM_BROWSER_CHANNEL || undefined,
 });
 
-async function openConsole(withFixture, query = "") {
-  const context = await browser.newContext({ serviceWorkers: "block" });
-  await context.addInitScript(({ consoleOrigin, twinOrigin }) => {
+async function openConsole(withFixture, query = "", withDryRun = false) {
+  const context = await browser.newContext({
+    serviceWorkers: "block", viewport: withDryRun ? { width: 1440, height: 1000 } : undefined,
+  });
+  await context.addInitScript(({ consoleOrigin, twinOrigin, holdReady }) => {
     if (location.origin === twinOrigin) {
       window.planMessages = [];
       window.addEventListener("message", event => {
@@ -89,7 +93,7 @@ async function openConsole(withFixture, query = "") {
         }
       });
     }
-    if (location.origin === consoleOrigin && window === top) {
+    if (holdReady && location.origin === consoleOrigin && window === top) {
       // Hold the real iframe's ready event until each test has set up its
       // ordering. Synthetic events still exercise the application's guard.
       const pending = new Map();
@@ -108,12 +112,20 @@ async function openConsole(withFixture, query = "") {
         return true;
       };
     }
-  }, { consoleOrigin, twinOrigin });
+  }, { consoleOrigin, twinOrigin, holdReady: !withDryRun });
   await context.route("**/*", async route => {
     const request = route.request();
     const address = new URL(request.url());
-    requestMethods.push({ method: request.method(), path: address.pathname });
+    requestMethods.push({ method: request.method(), path: address.pathname, origin: address.origin });
+    if (withDryRun && address.origin === dryRunOrigin) {
+      if (address.pathname === "/api/test/plan-candidate" && request.method() === "GET") return route.continue();
+      if (address.pathname === "/api/test/plan-dry-run" && ["GET", "POST", "OPTIONS"].includes(request.method())) return route.continue();
+      return route.abort();
+    }
     if (request.method() !== "GET") return route.abort();
+    if (withDryRun) {
+      return address.origin === consoleOrigin || address.origin === twinOrigin ? route.continue() : route.abort();
+    }
     if (address.origin === twinOrigin) {
       const asset = resolve(twinRoot, "." + (address.pathname === "/" ? "/index.html" : address.pathname));
       if (!asset.startsWith(twinRoot + sep)) return route.abort();
@@ -142,8 +154,10 @@ async function openConsole(withFixture, query = "") {
   });
   const page = await context.newPage();
   page.on("pageerror", error => errors.push(error.message));
-  await page.clock.install({ time: new Date(epoch - 100_000) });
-  await page.clock.pauseAt(new Date(epoch));
+  if (!withDryRun) {
+    await page.clock.install({ time: new Date(epoch - 100_000) });
+    await page.clock.pauseAt(new Date(epoch));
+  }
   await page.goto(consoleOrigin + "/" + query);
   return { page, context };
 }
@@ -307,6 +321,49 @@ try {
   assert.deepEqual(errors, []);
   assert.deepEqual(requestMethods.filter(request => request.method !== "GET"), []);
   console.log(`Real console and Cesium preview passed in three browser contexts. Intercepted ${requestMethods.length} reads, zero write requests and zero execution attempts.`);
+
+  if (dryRunOrigin) {
+    const { page, context } = await openConsole(false, `?planDryRunPort=${dryRunPort}`, true);
+    const evidence = process.env.UAVSWARM_DRY_RUN_EVIDENCE_DIR;
+    if (evidence) await mkdir(evidence, { recursive: true });
+    await page.locator(".nav button[title='任务规划']").click();
+    const confirm = page.getByRole("button", { name: "确认执行（dry_run）" });
+    assert.equal(await confirm.isDisabled(), true);
+    await page.getByRole("button", { name: "载入离线三机候选" }).click();
+    const table = page.getByRole("table", { name: "离线三机分工" });
+    await table.waitFor();
+    assert.equal(await table.locator("tbody tr").count(), 3);
+    assert.equal(await confirm.isDisabled(), true);
+    await page.locator("#mission-fixture-operator").fill("   ");
+    assert.equal(await confirm.isDisabled(), true);
+    await page.locator("#mission-fixture-operator").fill("chrome-dry-run");
+    const responsePromise = page.waitForResponse(response =>
+      response.url() === dryRunOrigin + "/api/test/plan-dry-run" && response.status() === 202);
+    await confirm.click();
+    const accepted = await (await responsePromise).json();
+    await page.getByText(/航点步骤 3 \/ 3 · 实测到达未验证/).waitFor();
+    assert.equal(await table.getByText(/ · PASS$/).count(), 9);
+    assert.match(await page.locator("#mission-fixture-progress").textContent(), new RegExp(accepted.run_id));
+    if (evidence) await page.screenshot({ path: resolve(evidence, "planning-dry-run.png"), fullPage: true });
+
+    await page.getByRole("button", { name: "查看三维集群态势" }).click();
+    const frame = await getTwin(page);
+    const [payload] = await waitForMessages(frame, 1);
+    assert.equal(payload.plan_id, accepted.plan_id);
+    assert.equal(payload.scene_id, accepted.scene_id);
+    assert.equal(payload.map_version, accepted.map_version);
+    assert.deepEqual(payload.waypoints.map(({ node_id }) => node_id).sort(), ["UAV-01", "UAV-02", "UAV-03"]);
+    const rendered = await waitFor(async () => (await twinState(frame))?.planPreview, "Cesium rejected the offline candidate");
+    assert.equal(rendered.waypointCount, 3);
+    assert.equal(rendered.planId, accepted.plan_id);
+    assert.equal(await frame.locator("#plan-preview-status").isVisible(), true);
+    if (evidence) await page.screenshot({ path: resolve(evidence, "three-waypoints.png"), fullPage: true });
+    const writes = requestMethods.filter(({ method }) => method === "POST");
+    assert.deepEqual(writes, [{ origin: dryRunOrigin, path: "/api/test/plan-dry-run", method: "POST" }]);
+    await context.close();
+    assert.deepEqual(errors, []);
+    console.log(`Chrome dry-run: ${accepted.plan_id} / ${accepted.run_id}, nine step receipts, three rendered markers.`);
+  }
 } finally {
   await browser.close();
 }
