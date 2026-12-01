@@ -257,6 +257,11 @@ class LocalPreviewModel:
         history: list[ModelAttempt] = []
         history_lock = Lock()
 
+        def remaining_budget() -> float:
+            # Adding then subtracting a large monotonic timestamp can round a
+            # short positive interval slightly above the configured ceiling.
+            return max(0.0, min(self._config.timeout_s, deadline - monotonic()))
+
         def remember(raw: str | None, reason: str | None) -> None:
             attempt = _attempt(raw, reason, token)
             with history_lock:
@@ -274,7 +279,7 @@ class LocalPreviewModel:
 
         def decide() -> ModelSelection:
             for seed, temperature in ((11, 0.0), (29, 0.2)):
-                remaining = deadline - monotonic()
+                remaining = remaining_budget()
                 if remaining <= 0:
                     return timed_out()
                 raw = None
@@ -311,7 +316,7 @@ class LocalPreviewModel:
         try:
             # The total budget is shared by both attempts, even if the backend
             # dribbles bytes just before socket timeouts. Keep its slot until exit.
-            return pending.result(timeout=max(0.0, deadline - monotonic()))
+            return pending.result(timeout=remaining_budget())
         except FutureTimeoutError:
             # Before Python 3.11, Future's wait timeout is not an OSError.
             return timed_out()

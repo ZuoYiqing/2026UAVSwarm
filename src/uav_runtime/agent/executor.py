@@ -160,6 +160,13 @@ class StepOutcome:
         }
 
 
+def plan_step_identity(plan_id: str, step_id: str) -> dict[str, str]:
+    trace = hashlib.sha256(json.dumps(plan_id).encode("ascii")).hexdigest()
+    key = hashlib.sha256(json.dumps([plan_id, step_id]).encode("ascii")).hexdigest()
+    return {"request_id": f"plan-step-{key}", "idempotency_key": f"plan-step-{key}",
+            "trace_id": f"plan-{trace}"}
+
+
 def _default_post(url: str, body: dict[str, Any], timeout_s: float) -> tuple[int, dict[str, Any]]:
     request = urllib.request.Request(
         url,
@@ -339,12 +346,8 @@ class RealActionExecutor:
         if self.plan_id is not None:
             # Stable across a lost HTTP response; endpoints enforce both the
             # idempotency key and the action's actual parameter fingerprint.
-            trace = hashlib.sha256(json.dumps(self.plan_id).encode("ascii")).hexdigest()
-            step_key = hashlib.sha256(json.dumps(
-                [self.plan_id, str(getattr(step, "step_id", ""))],
-            ).encode("ascii")).hexdigest()
-            body.update(request_id=f"plan-step-{step_key}", idempotency_key=f"plan-step-{step_key}",
-                        trace_id=f"plan-{trace}", command_source="agent")
+            body.update(plan_step_identity(self.plan_id, str(getattr(step, "step_id", ""))),
+                        command_source="agent")
         try:
             status, payload = self._post(url, body, self.timeout_s)
         except urllib.error.HTTPError as exc:

@@ -287,9 +287,9 @@ def test_land_failure_classification_survives_replay(monkeypatch, tmp_path):
 def test_mission_progress_is_passive_and_bound_to_verified_arrivals(monkeypatch):
     monkeypatch.setattr(routes, "_MISSION_PROGRESS", None)
     assert routes.dispatch("GET", "/api/mission/progress")[1]["completion_pct"] is None
-    steps = [SimpleNamespace(action_type="goto", node_id="UAV-01"),
-             SimpleNamespace(action_type="goto", node_id="UAV-02"),
-             SimpleNamespace(action_type="return_home", node_id="UAV-02")]
+    steps = [SimpleNamespace(step_id="goto-1", action_type="goto", node_id="UAV-01"),
+             SimpleNamespace(step_id="goto-2", action_type="goto", node_id="UAV-02"),
+             SimpleNamespace(step_id="rtl-2", action_type="return_home", node_id="UAV-02")]
     raw = {"result": "pass", "arrival_observed": True, "completion_evidence": {
         "start_sequence": 4, "position_sample": {"north": 1, "east": 2, "sequence": 5, "position_epoch": 1}},
         "arrival_calibration": {"scene_id": "scene", "map_version": "map", "session_position_epoch": 1,

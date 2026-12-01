@@ -32,6 +32,14 @@ ACTION_LIFECYCLE_STATUSES = (
 )
 ACTIVE_ACTION_STATUSES = {"requested", "accepted", "executing", "running"}
 TERMINAL_ACTION_STATUSES = {"policy_rejected", "succeeded", "failed", "timed_out"}
+_CALIBRATION_GEOMETRY_FIELDS = (
+    "contract_version", "transform_version", "node_id", "scene_id", "map_version", "world_sha256",
+    "status", "local_origin_id", "origin_continuity", "axis_alignment", "scene_origin", "altitude_reference",
+    "session_position_epoch", "translation_scene_ned_m", "evidence_source", "context",
+)
+_SIMULATION_CALIBRATION_SOURCES = {
+    "gazebo_pose_and_px4_local_position", "gazebo_pose_and_px4_uorb_vehicle_local_position",
+}
 
 
 class ActionLifecycleError(ValueError):
@@ -76,6 +84,11 @@ def _explicit_run_id(value: object) -> str | None:
 def _calibration_run_id(evidence: dict[str, Any]) -> str | None:
     context = evidence.get("context")
     return _explicit_run_id(context.get("run_id")) if isinstance(context, dict) else None
+
+
+def _same_calibration_geometry(first: dict[str, Any], second: dict[str, Any]) -> bool:
+    # No distance tolerance: an updated estimate is not a lifetime renewal.
+    return all(first.get(key) == second.get(key) for key in _CALIBRATION_GEOMETRY_FIELDS)
 
 
 def vehicle_type_name(mav_type: Any) -> str:
@@ -155,9 +168,11 @@ class RuntimeStateStore:
         self._retired_simulation_runs: set[str] = set()
         self._ground_reference_binding: dict[str, Any] | None = None
         self._coordinate_calibrations: dict[str, dict[str, Any]] = {}
+        self._calibration_geometry_generation = 0
         self._landing_sites: dict[str, dict[str, Any]] = {}
 
-    def claim_plan_execution(self, plan_id: str, fingerprint: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    def claim_plan_execution(self, plan_id: str, fingerprint: dict[str, Any], *,
+                             metadata: dict[str, Any] | None = None) -> tuple[dict[str, Any], bool]:
         """Process-local duplicate suppression; never authorizes or resumes a flight."""
         encoded = json.dumps(fingerprint, sort_keys=True, ensure_ascii=False, allow_nan=False)
         with self._lock:
@@ -169,12 +184,26 @@ class RuntimeStateStore:
                 if result is not None:
                     return copy.deepcopy(result), False
                 return {
+                    **prior["metadata"],
                     "result": "running", "plan": copy.deepcopy(fingerprint["plan"]),
                     "run_id": prior.get("run_id"), "execution_mode": "real",
                     "step_outcomes": [], "_http_status": 202,
                 }, False
-            self._plan_executions[plan_id] = {"fingerprint": encoded, "result": None}
+            self._plan_executions[plan_id] = {"fingerprint": encoded, "plan": copy.deepcopy(fingerprint["plan"]),
+                                             "metadata": copy.deepcopy(metadata or {}),
+                                             "result": None}
             return {}, True
+
+    def plan_execution_receipt(self, plan_id: str) -> dict[str, Any] | None:
+        """Read the existing execution; polling cannot claim a plan."""
+        with self._lock:
+            entry = self._plan_executions.get(plan_id)
+            if entry is None:
+                return None
+            if entry["result"] is not None:
+                return copy.deepcopy(entry["result"])
+            return {**entry["metadata"], "result": "running", "plan": copy.deepcopy(entry["plan"]),
+                    "run_id": entry.get("run_id"), "execution_mode": "real", "step_outcomes": []}
 
     def bind_plan_run(self, plan_id: str, run_id: str) -> None:
         with self._lock:
@@ -596,6 +625,20 @@ class RuntimeStateStore:
         with self._lock:
             return self._active_simulation_run
 
+    def fresh_simulation_run_evidence(self) -> dict[str, Any] | None:
+        """Only the current producer sample, not a re-read of an old envelope."""
+        with self._lock:
+            evidence = self._simulation_evidence
+            received = self._simulation_evidence_received_at
+            if (not evidence or received is None or not self._active_simulation_run
+                    or evidence.get("run_id") != self._active_simulation_run
+                    or evidence.get("evidence_source") != "simulation_integrated_health"
+                    or evidence.get("process_identity_valid") is not True
+                    or self._monotonic() - received > evidence["valid_for_ms"] / 1000
+                    or not self._source_fresh(evidence)):
+                return None
+            return copy.deepcopy(evidence)
+
     def check_coordinate_calibration_run(self, evidence: dict[str, Any]) -> None:
         """Require the confirmed run once known; legacy unbound startup is unchanged."""
         with self._lock:
@@ -708,10 +751,53 @@ class RuntimeStateStore:
         normalized["session_position_epoch"] = getattr(session, "_position_epoch", None)
         with self._lock:
             self.check_coordinate_calibration_run(normalized)
+            previous = self._coordinate_calibrations.get(node_id)
+            generation = previous.get("_geometry_generation") if previous is not None else None
+            if generation is None or not _same_calibration_geometry(previous, normalized):
+                self._calibration_geometry_generation += 1
+                generation = self._calibration_geometry_generation
+            normalized["_geometry_generation"] = generation
             self._coordinate_calibrations[node_id] = normalized
         public = copy.deepcopy(normalized)
         public.pop("received_monotonic", None)
+        public.pop("_geometry_generation", None)
         return public
+
+    def calibration_matches_action_reference(self, captured: dict[str, Any], current: dict[str, Any]) -> bool:
+        """Renewal can confirm the exact original geometry, never replace it mid-action."""
+        if not _same_calibration_geometry(captured, current) or current.get("status") != "calibrated":
+            return False
+        run_id = _calibration_run_id(captured)
+        generation = captured.get("_geometry_generation")
+        with self._lock:
+            active_run = self._active_simulation_run
+            if active_run is not None and (run_id != active_run or not self._source_fresh(current)):
+                return False
+            stored = self._coordinate_calibrations.get(current["node_id"])
+            if (generation is None or generation != current.get("_geometry_generation")
+                    or stored is None or generation != stored.get("_geometry_generation")):
+                # A→B→A, revocation/republication, and cache replacement do
+                # not restore proof that the reference held for this action.
+                return False
+            if captured["calibration_version"] == current["calibration_version"]:
+                return True  # Legacy references still require exact sample identity.
+            source = current.get("evidence_source")
+            if (active_run is None or not isinstance(source, str) or source not in _SIMULATION_CALIBRATION_SOURCES
+                    or current.get("transform_version") != "ned-translation-1"
+                    or type(current.get("session_position_epoch")) is not int
+                    or not current.get("local_origin_id")):
+                return False
+            context = current.get("context") or {}
+            if (not isinstance(context.get("process_identity"), dict) or not context["process_identity"]
+                    or not isinstance(context.get("origin"), dict) or not context["origin"]
+                    or type(context.get("model_id")) is not int):
+                return False
+            renewed_at = self._fresh_source_time(current)
+            try:
+                issued_at = datetime.fromisoformat(captured["source_timestamp"].replace("Z", "+00:00"))
+                return bool(issued_at.tzinfo is not None and renewed_at is not None and renewed_at > issued_at.timestamp())
+            except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
+                return False
 
     def _coordinate_calibration(self, node_id: str) -> tuple[dict[str, Any] | None, str]:
         with self._lock:

@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 from threading import Lock
 from typing import Any
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 from uav_runtime.adapters.px4_sitl_backend import Px4SitlBackend
@@ -59,6 +59,8 @@ from uav_runtime.http.local_model_preview import LocalPreviewModel, PREVIEW_PATH
 from uav_runtime.http.mission_progress import MissionProgress, configured_coverage, unavailable_progress
 from uav_runtime.http.planner_preview import PlanPreviewProvenance, serialize_plan_preview
 from uav_runtime.http.preflight import check_preflight, check_peer_isolation
+from uav_runtime.http.sitl_mission import ReviewedPlan, SitlFlightGuard, SitlMission
+from uav_runtime.http.sitl_proposal import PREVIEW_ID_PREFIX, PREVIEW_PATH as SITL_PREVIEW_PATH, SitlPlanBlocked
 from uav_runtime.runtime.vehicle_registry import VehicleHandle, VehicleRegistry, VehicleRegistryError
 
 AUDIT_PATH = os.environ.get("UAV_RUNTIME_AUDIT_PATH", "audit/runtime.audit.jsonl")
@@ -75,6 +77,7 @@ _DEFAULT_VEHICLE_CONFIG = (
 VEHICLE_REGISTRY = VehicleRegistry.from_json(os.environ.get("UAV_RUNTIME_VEHICLE_CONFIG", _DEFAULT_VEHICLE_CONFIG))
 RUNTIME_STATE_STORE = RuntimeStateStore(vehicle_registry=VEHICLE_REGISTRY)
 DEMO_REHEARSAL: DemoRehearsal | None = None
+SITL_MISSION: SitlMission | None = None
 _MISSION_PROGRESS: MissionProgress | None = None
 _MISSION_PROGRESS_LOCK = Lock()
 
@@ -82,6 +85,9 @@ _MISSION_PROGRESS_LOCK = Lock()
 def mission_progress() -> dict[str, Any]:
     with _MISSION_PROGRESS_LOCK:
         progress = _MISSION_PROGRESS
+    if (progress is not None and progress.simulation_run_id is not None
+            and progress.simulation_run_id != RUNTIME_STATE_STORE.active_simulation_run_id()):
+        return {**unavailable_progress(), "reason": "simulation_run_changed"}
     return progress.snapshot() if progress is not None else unavailable_progress()
 
 
@@ -704,23 +710,26 @@ def _execute_flight_action(
             except (ValueError, VehicleRegistryError):
                 current_calibration, status = None, "unavailable"
             if (status == "calibrated" and current_calibration
-                    and all(current_calibration.get(key) == goto_calibration.get(key) for key in (
-                        "calibration_version", "session_position_epoch", "translation_scene_ned_m",
-                        "scene_id", "map_version",
-                    ))):
+                    and RUNTIME_STATE_STORE.calibration_matches_action_reference(goto_calibration, current_calibration)):
                 out["arrival_calibration"] = {key: goto_calibration.get(key) for key in (
                     "scene_id", "map_version", "calibration_version", "session_position_epoch",
                     "translation_scene_ned_m",
                 )}
+                out["arrival_calibration"]["simulation_run_id"] = (goto_calibration.get("context") or {}).get("run_id")
+                out["arrival_calibration"]["confirmed_calibration_version"] = current_calibration["calibration_version"]
         if action == "land" and out.get("result") == "pass":
             current_context = RUNTIME_STATE_STORE.ground_landing_context(handle.config.node_id)
             if (landing_context is None or current_context is None
-                    or current_context[0].get("calibration_version") != landing_context[0].get("calibration_version")
-                    or current_context[1].get("world_sha256") != landing_context[1].get("world_sha256")
+                    or not RUNTIME_STATE_STORE.calibration_matches_action_reference(landing_context[0], current_context[0])
                     or current_context[1] != landing_context[1]):
                 reason = "ground_reference_unavailable" if landing_context is None else "ground_reference_changed_or_stale"
                 out.update(result="fail", accepted=False, failure_reason=reason,
                            code=reason, completion_state="unknown")
+            else:
+                out["landing_calibration_versions"] = {
+                    "used": landing_context[0]["calibration_version"],
+                    "confirmed": current_context[0]["calibration_version"],
+                }
         result_event = {
             **_adapter_event("adapter_execution_result", handle, action, result=out),
             "action_id": action_id,
@@ -882,6 +891,51 @@ def plan_mission(
     return result
 
 
+def sitl_plan_preview(payload: dict[str, Any]) -> dict[str, Any]:
+    objective = payload.get("objective")
+    if set(payload) != {"objective"} or not isinstance(objective, str) or not 1 <= len(objective.strip()) <= 1000:
+        raise RequestValidationError("invalid_parameter", "objective", "Only a non-empty objective (max 1000 chars) is accepted")
+    try:
+        if SITL_MISSION is None:
+            raise SitlPlanBlocked("sitl_mission_not_configured")
+        return SITL_MISSION.preview(objective.strip())
+    except SitlPlanBlocked as exc:
+        return {"contract_version": "1.0", "result": "blocked", "execution_authorized": False,
+                "plan_source": "none", "candidate": None, "plan": None, "preview_id": None,
+                "snapshot_id": None, "simulation_run_id": None, "approval_expires_in_s": None,
+                "failure_reason": exc.code, "detail": exc.detail}
+
+
+def plan_execution_receipt(query: str) -> tuple[int, dict[str, Any]]:
+    values = parse_qs(query, keep_blank_values=True)
+    ids = values.get("plan_id", [])
+    if set(values) != {"plan_id"} or len(ids) != 1 or not 1 <= len(ids[0]) <= 160:
+        raise RequestValidationError("invalid_parameter", "plan_id", "Exactly one plan_id is required")
+    receipt = RUNTIME_STATE_STORE.plan_execution_receipt(ids[0])
+    if receipt is None:
+        return 404, {"error": "plan_execution_not_found", "plan_id": ids[0]}
+    return 200, receipt
+
+
+def _sitl_plan_blocked(exc: SitlPlanBlocked, plan: dict | None = None) -> dict[str, Any]:
+    return {"result": "blocked", "failure_reason": exc.code, "detail": exc.detail, "plan": plan,
+            "execution_mode": "real", "execution_scope": "sitl", "execution_authorized": False,
+            "step_outcomes": []}
+
+
+def _submit_sitl_review(payload: dict[str, Any], sitl: SitlMission) -> dict[str, Any]:
+    preview_id = payload.get("preview_id")
+    if (set(payload) != {"preview_id", "operator_id", "decision"} or not isinstance(preview_id, str)
+            or not preview_id.startswith(PREVIEW_ID_PREFIX) or len(preview_id) > 64):
+        return _sitl_plan_blocked(SitlPlanBlocked("sitl_reviewed_preview_required"))
+    review = sitl.reviewed_plan(preview_id)
+    if review is None:
+        return _sitl_plan_blocked(SitlPlanBlocked("sitl_reviewed_preview_unavailable"))
+    req = PlanExecuteRequest.from_json({"plan": review.plan, "operator_id": payload["operator_id"],
+                                       "decision": payload["decision"]})
+    return _execute_plan_request(req, sitl=sitl, review=review)
+
+
 def plans_execute(payload: dict[str, Any]) -> dict[str, Any]:
     """Submit a Mission Plan IR for real execution.
 
@@ -901,30 +955,62 @@ def plans_execute(payload: dict[str, Any]) -> dict[str, Any]:
     the first failed step stops the plan, later steps are left unexecuted, and
     the response names the failing step and the ones that never ran.
     """
+    if SITL_MISSION is not None:
+        return _submit_sitl_review(payload, SITL_MISSION)
     req = PlanExecuteRequest.from_json(payload)
+    if req.plan["plan_id"].startswith(PREVIEW_ID_PREFIX):
+        return _sitl_plan_blocked(SitlPlanBlocked("sitl_reviewed_preview_required"))
+    return _execute_plan_request(req)
+
+
+def _execute_plan_request(
+    req: PlanExecuteRequest, *, sitl: SitlMission | None = None, review: ReviewedPlan | None = None,
+) -> dict[str, Any]:
+    metadata = ({"contract_version": "1.0", "execution_scope": "sitl", "simulation_run_id": review.simulation_run_id,
+                 "snapshot_id": review.snapshot_id, "simulation_approval_sha256": review.safety_sha256} if review else {})
     try:
         prior, created = RUNTIME_STATE_STORE.claim_plan_execution(req.plan["plan_id"], {
             "plan": req.plan, "operator_id": req.operator_id, "decision": req.decision,
-        })
+        }, metadata=metadata)
     except ActionLifecycleError:
         raise
     except (TypeError, ValueError) as exc:
         raise RequestValidationError("invalid_plan_json", "plan", "plan 必须为有限 JSON") from exc
     if not created:
         return {**prior, "idempotent_replay": True}
+    locked = False
     try:
-        result = _plans_execute_once(req)
+        if sitl is not None and review is not None and req.decision == "approve":
+            locked = sitl.execution_lock.acquire(blocking=False)
+            if not locked:
+                raise SitlPlanBlocked("sitl_mission_busy")
+            sitl.recheck(review)
+        result = (_plans_execute_once(req, sitl=sitl, review=review)
+                  if review is not None else _plans_execute_once(req))
+    except SitlPlanBlocked as exc:
+        result = _sitl_plan_blocked(exc, req.plan)
     except Exception as exc:
         RUNTIME_STATE_STORE.finish_plan_execution(req.plan["plan_id"], {
-            "result": "failed", "failure_reason": "plan_execution_exception",
+            **metadata, "result": "failed", "failure_reason": "plan_execution_exception",
             "error_class": type(exc).__name__, "plan": req.plan,
             "execution_mode": "real", "step_outcomes": [],
         })
         raise
-    return RUNTIME_STATE_STORE.finish_plan_execution(req.plan["plan_id"], result)
+    finally:
+        if locked and sitl is not None:
+            sitl.execution_lock.release()
+    return RUNTIME_STATE_STORE.finish_plan_execution(req.plan["plan_id"], {**metadata, **result})
 
 
-def _plans_execute_once(req: PlanExecuteRequest) -> dict[str, Any]:
+def _post_reviewed_sitl_step(url: str, body: dict, timeout: float) -> tuple[int, Any]:
+    # Trusted in-process dispatch; exactly the same action/lifecycle/Policy
+    # handlers, without exposing a way to spoof the internal marker via HTTP.
+    return dispatch("POST", urlsplit(url).path, body=body, _reviewed_sitl_step=True)
+
+
+def _plans_execute_once(
+    req: PlanExecuteRequest, *, sitl: SitlMission | None = None, review: ReviewedPlan | None = None,
+) -> dict[str, Any]:
     payload_plan = req.plan
 
     # --- 场景身份核对：在任何一步起飞之前 -------------------------------
@@ -996,7 +1082,8 @@ def _plans_execute_once(req: PlanExecuteRequest) -> dict[str, Any]:
         # 用与动作链路同一个审计文件。注意这里**不能**用 rt：RuntimeOrchestrator
         # 是按次为单个动作构造的（见 _policy_checked_sitl_action），不是模块级对象。
         audit=AuditLog(AUDIT_PATH),
-        action_executor=RealActionExecutor(api_base=_self_api_base(), plan_id=plan.plan_id),
+        action_executor=RealActionExecutor(api_base=_self_api_base(), plan_id=plan.plan_id,
+                                           **({"post": _post_reviewed_sitl_step} if review is not None else {})),
     )
     loaded = controller.load_plan(plan)
     approval = PlanApproval.create(
@@ -1016,7 +1103,7 @@ def _plans_execute_once(req: PlanExecuteRequest) -> dict[str, Any]:
         return {
             "result": "declined",
             "failure_reason": "operator_rejected",
-            "plan": approved.to_dict(),
+            "plan": payload_plan if review is not None else approved.to_dict(),
             "execution_mode": "real",
             "step_outcomes": [],
         }
@@ -1027,10 +1114,16 @@ def _plans_execute_once(req: PlanExecuteRequest) -> dict[str, Any]:
     coverage, coverage_reason, coverage_polygon = configured_coverage(
         getattr(VEHICLE_REGISTRY, "scene", None), payload_plan["map_version"],
     )
+    guard = SitlFlightGuard(sitl, review) if sitl is not None and review is not None else None
     progress = MissionProgress(
         controller.action_executor, approved, scene_id=payload_plan["scene_id"],
         map_version=payload_plan["map_version"],
         coverage=coverage, coverage_reason=coverage_reason, coverage_polygon=coverage_polygon,
+        simulation_run_id=review.simulation_run_id if review is not None else None,
+        arrival_steps=([step for step in payload_plan["steps"] if step.get("waypoint_role") == "arrival"]
+                       if review is not None else None),
+        before_step=guard.before if guard is not None else None,
+        after_step=guard.after if guard is not None else None,
     )
     controller.action_executor = progress
     with _MISSION_PROGRESS_LOCK:
@@ -1041,7 +1134,20 @@ def _plans_execute_once(req: PlanExecuteRequest) -> dict[str, Any]:
     except Exception:
         progress.finish("failed")
         raise
+    if review is not None:
+        # Preserve the immutable preview identity/waypoint metadata next to
+        # controller statuses. Run completion still requires all arrivals.
+        result["plan"] = {**payload_plan, **{key: value for key, value in result["plan"].items() if key != "steps"},
+                          "steps": [{**source, **current}
+                                    for source, current in zip(payload_plan["steps"], result["plan"]["steps"])]}
+        if RUNTIME_STATE_STORE.active_simulation_run_id() != review.simulation_run_id:
+            result.update(result="failed", failure_reason="simulation_run_changed")
+        elif result["result"] == "completed" and progress.snapshot()["waypoints_reached"] != 3:
+            result.update(result="failed", failure_reason="mission_arrival_evidence_incomplete")
     progress.finish(result.get("result"))
+    if review is not None:
+        observed = progress.snapshot()
+        result.update({key: observed[key] for key in ("waypoint_arrivals", "waypoints_reached", "waypoints_total")})
     RUNTIME_STATE_STORE.record_event({
         "type": "agent_plan_execution_result", "timestamp": _utc_now(),
         "plan_id": plan.plan_id,
@@ -1366,11 +1472,14 @@ def _is_action_result_event(event: dict[str, Any]) -> bool:
 
 def dispatch(
     method: str, path: str, *, body: dict[str, Any] | None = None, query: str = "",
-    preview_model: LocalPreviewModel | None = None,
+    preview_model: LocalPreviewModel | None = None, _reviewed_sitl_step: bool = False,
 ) -> tuple[int, Any]:
     """Dispatch a fixed HTTP allowlist; no route maps to arbitrary commands."""
     normalized = path.rstrip("/") or "/"
     payload = body or {}
+    if (SITL_MISSION is not None and method == "POST" and normalized.startswith("/api/actions/")
+            and normalized != "/api/actions/land" and not _reviewed_sitl_step):
+        return 403, {"error": "sitl_reviewed_preview_required", "execution_authorized": False}
     try:
         return _dispatch_known(method, normalized, path=path, payload=payload, query=query, preview_model=preview_model)
     except VehicleRegistryError as exc:
@@ -1378,7 +1487,8 @@ def dispatch(
     except ActionLifecycleError as exc:
         return exc.status, {"version": "1.1", "timestamp": _utc_now(), **exc.to_dict(), "source": "runtime_state_store"}
     except RequestValidationError as exc:
-        return 400, {"version": "1.0", "timestamp": _utc_now(), **exc.to_dict(), "source": "runtime_http_bridge"}
+        return 400, {"version": "1.0", "timestamp": _utc_now(), **exc.to_dict(), "source": "runtime_http_bridge",
+                     **({"execution_authorized": False} if normalized == SITL_PREVIEW_PATH else {})}
 
 
 def _dispatch_known(
@@ -1387,6 +1497,10 @@ def _dispatch_known(
 ) -> tuple[int, Any]:
     if method == "GET" and normalized == "/api/mission/progress":
         return 200, mission_progress()
+    if method == "GET" and normalized == "/api/plans/execution":
+        return plan_execution_receipt(query)
+    if method == "POST" and normalized == SITL_PREVIEW_PATH:
+        return 200, sitl_plan_preview(payload)
     if normalized.startswith("/api/demo/"):
         return _demo_route(method, normalized, payload)
     if normalized.startswith("/api/platform/"):

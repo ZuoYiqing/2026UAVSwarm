@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 from uav_runtime.http.local_model_preview import LocalPreviewModel, PREVIEW_PATH
 from uav_runtime.http.model_preview_config import ModelPreviewConfig
 from uav_runtime.http.routes import configure_demo, dispatch
+from uav_runtime.http.sitl_proposal import PREVIEW_PATH as SITL_PREVIEW_PATH
 
 ALLOWED_ORIGINS = {
     "http://localhost:5178",
@@ -42,6 +43,7 @@ _PREVIEW_READ_PATHS = frozenset({
     "/api/vehicle-snapshot", "/api/agent/status", "/api/simulation/status",
     "/api/simulation/runtime-telemetry", "/api/mission/progress",
 })
+_CONSOLE_ORIGINS = frozenset(origin for origin in ALLOWED_ORIGINS if not origin.endswith(":5179"))
 
 
 class RuntimeHttpBridgeHandler(BaseHTTPRequestHandler):
@@ -71,8 +73,13 @@ class RuntimeHttpBridgeHandler(BaseHTTPRequestHandler):
         preview_model = getattr(self, "local_preview_model", None)
         preview_only = getattr(self, "local_model_preview_only", False)
         model_request = preview_model is not None and self.command == "POST" and path == PREVIEW_PATH
+        from uav_runtime.http import routes
+        sitl_request = (self.command == "POST" and (path == SITL_PREVIEW_PATH
+                        or (routes.SITL_MISSION is not None and path in {"/api/plans/execute", "/api/actions/land"})))
         try:
             if (preview_only or model_request) and not self._allow_local_preview_request(path):
+                return
+            if sitl_request and not self._allow_sitl_request():
                 return
             demo_post = self.command == "POST" and path.startswith("/api/demo/")
             platform_post = self.command == "POST" and (path.startswith("/api/platform/") or path in {
@@ -109,10 +116,30 @@ class RuntimeHttpBridgeHandler(BaseHTTPRequestHandler):
                 self.command, parsed.path, body=body, query=parsed.query, preview_model=preview_model,
             )
             self._send_json(status, payload)
-        except json.JSONDecodeError:
-            self._send_json(400, {"error": "invalid_json"})
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            self._send_json(400, {"error": "invalid_json",
+                                  **({"execution_authorized": False} if sitl_request else {})})
         except Exception as exc:  # keep local bridge failures visible as JSON
-            self._send_json(500, {"error": "internal_error", "detail": type(exc).__name__})
+            self._send_json(500, {"error": "internal_error", "detail": type(exc).__name__,
+                                  **({"execution_authorized": False} if sitl_request else {})})
+
+    def _allow_sitl_request(self) -> bool:
+        port = self.server.server_port
+        origin = self.headers.get_all("Origin", [])
+        host = self.headers.get_all("Host", [])
+        if (self.client_address[0] != "127.0.0.1" or host not in ([f"127.0.0.1:{port}"], [f"localhost:{port}"])
+                or (origin and (len(origin) != 1 or origin[0] not in _CONSOLE_ORIGINS))):
+            self._send_json(403, {"error": "local_sitl_console_required", "execution_authorized": False})
+            return False
+        if self.headers.get("Transfer-Encoding") or self.headers.get_content_type() != "application/json":
+            self._send_json(415, {"error": "json_content_type_required", "execution_authorized": False})
+            return False
+        lengths = self.headers.get_all("Content-Length", [])
+        if (len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdecimal()
+                or len(lengths[0]) > 4 or not 1 <= int(lengths[0]) <= 4096):
+            self._send_json(400, {"error": "invalid_sitl_body_length", "execution_authorized": False})
+            return False
+        return True
 
     def _allow_local_preview_request(self, path: str) -> bool:
         port = self.server.server_port
@@ -199,6 +226,7 @@ def create_server(
 def main(argv=None) -> int:
     from uav_runtime.http import routes
     from uav_runtime.http.state_store import RuntimeStateStore
+    from uav_runtime.http.sitl_mission import SitlMission
     from uav_runtime.runtime.vehicle_registry import VehicleRegistry
     from uav_runtime.platform.deployment import select_registry
     from uav_runtime.platform.gateway import PlatformGateway
@@ -209,11 +237,18 @@ def main(argv=None) -> int:
     parser.add_argument("--platform-url")
     parser.add_argument("--platform-token-file", type=Path)
     parser.add_argument("--run-id", help="Active Simulation harness identity for read-only health evidence")
+    parser.add_argument("--sitl-planner-url", help="Opt-in local algorithm proposal provider (IPv4 loopback)")
+    parser.add_argument("--sitl-safety-file", type=Path, help="Simulation-owned route approval for isolated SITL")
     parser.add_argument("--read-only-model-preview", action="store_true",
                         help="Stand-alone preview diagnostics; disables telemetry and other writes")
     args = parser.parse_args(argv)
     if args.read_only_model_preview and (args.platform_url or args.platform_token_file):
         parser.error("--read-only-model-preview cannot be combined with a platform gateway")
+    sitl_enabled = args.sitl_planner_url is not None or args.sitl_safety_file is not None
+    if sitl_enabled and (not args.sitl_planner_url or args.sitl_safety_file is None or not args.run_id
+                         or args.platform_url or args.platform_token_file or args.read_only_model_preview
+                         or args.exclude_node or os.environ.get("UAV_RUNTIME_DEMO_ENABLED") == "1"):
+        parser.error("SITL mission requires both SITL options and --run-id, with no gateway, exclusions or rehearsal")
     preview_model = None
     if args.read_only_model_preview or os.environ.get("UAV_RUNTIME_LOCAL_MODEL_ENABLED", "").strip().lower() in {
         "1", "true", "yes", "on",
@@ -249,6 +284,15 @@ def main(argv=None) -> int:
     telemetry_enabled = not args.read_only_model_preview and (
         os.environ.get("UAV_RUNTIME_TELEMETRY_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
     )
+    if sitl_enabled:
+        if not telemetry_enabled:
+            parser.error("SITL mission requires live local telemetry")
+        try:
+            routes.SITL_MISSION = SitlMission(args.sitl_planner_url, args.sitl_safety_file,
+                                             registry=registry, store=routes.RUNTIME_STATE_STORE,
+                                             expected_run_id=args.run_id)
+        except ValueError as exc:
+            parser.error(str(exc))
     with ExitStack() as resources:
         server = (create_server(preview_model=preview_model, preview_only=args.read_only_model_preview)
                   if preview_model is not None else create_server())
