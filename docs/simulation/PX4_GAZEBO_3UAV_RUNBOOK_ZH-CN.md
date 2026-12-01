@@ -659,3 +659,23 @@ python -m pytest tests/integration/test_three_uav_patrol_real.py \
 ```
 
 未设置变量时应 skip，不得把 skip 写成真实 PASS。
+
+## 三机飞抵联验的固定平移续期
+
+新 run 启动后确认三个模型在台、均落地上锁。Runtime 需支持同几何身份的
+采样续期。启动 harness 时指定 `UAV_SIM_NO_AUTOCALIB=1`，由下面的进程
+独占标定发布。初次预览前确认三台均有新鲜的公共坐标。
+
+```bash
+python3 simulation/px4_gazebo/scripts/calibration_loop.py \
+  --runtime http://127.0.0.1:8765/api --preserve-translation --duration 3 --interval 10
+```
+
+每机保留本 run 首次经 Runtime 接纳且通过误差检查的平移。新测量需要匹配
+同一受管理世界、PX4 原点和进程以及 Gazebo 模型。Gazebo 位姿按仿真时间在
+相邻两帧间插值，并记录对应两帧。每组配对反推的平移距固定值应在 0.04 m
+以内。两机分配的误差预算合计 0.08 m，来自低空机间中心距预审留出的 0.10 m。
+
+成功时更新采样版本和时间，保持原有 60 秒 TTL 及各项飞行判据。单机无法
+重证时不更新该机，其他通过的节点仍可发布。到期或身份变化时由 Runtime
+拒绝后续步骤。停泊复测和飞行中续期应分别记录。

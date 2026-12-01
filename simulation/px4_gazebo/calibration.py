@@ -20,16 +20,18 @@ from typing import Any
 
 try:
     from . import harness
-    from .evidence import proto_time
+    from .evidence import proto_time, timestamp_seconds
     from .gazebo_evidence import capture_poses
 except ImportError:
     import harness
-    from evidence import proto_time
+    from evidence import proto_time, timestamp_seconds
     from gazebo_evidence import capture_poses
 
 
 ORIGIN_FIELDS = ("ref_timestamp", "ref_lat", "ref_lon", "ref_alt", "xy_reset_counter", "z_reset_counter")
 AXES = ("x_m", "y_m", "z_m")
+# Two position errors leave 0.02 m of the approved 0.10 m separation budget.
+FIXED_TRANSLATION_MAX_ERROR_M = 0.04
 
 
 def aligned_translation(value: dict[str, Any]) -> tuple[float, float, float]:
@@ -87,7 +89,8 @@ def read_origin_context(vehicle: dict[str, Any], *, include_sample: bool = False
 
 
 def pair_samples(poses: list[dict[str, Any]], local_samples: list[dict[str, Any]],
-                 model_name: str, *, maximum_skew_s: float = 0.05) -> list[dict[str, Any]]:
+                 model_name: str, *, maximum_skew_s: float = 0.05,
+                 interpolate: bool = False) -> list[dict[str, Any]]:
     world_samples = []
     for message in poses:
         stamp = proto_time(message.get("header", {}).get("stamp", {}))
@@ -97,6 +100,8 @@ def pair_samples(poses: list[dict[str, Any]], local_samples: list[dict[str, Any]
             world_samples.append((stamp, model["id"], (float(p.get("y", 0)), float(p.get("x", 0)), -float(p.get("z", 0)))))
     if not world_samples:
         raise ValueError("gazebo_model_pose_missing")
+    if interpolate and len({row[1] for row in world_samples}) != 1:
+        raise ValueError("calibration_model_respawned")
     world_samples.sort()
     stamps = [row[0] for row in world_samples]
     pairs = []
@@ -110,14 +115,29 @@ def pair_samples(poses: list[dict[str, Any]], local_samples: list[dict[str, Any]
         candidates = world_samples[max(0, index - 1):index + 1]
         nearest = min(candidates, key=lambda row: abs(row[0] - stamp))
         skew = abs(nearest[0] - stamp)
+        world_position = nearest[2]
+        bracket = None
+        if interpolate and skew != 0:
+            if not 0 < index < len(world_samples):
+                continue
+            left, right = world_samples[index - 1:index + 1]
+            skew = max(stamp - left[0], right[0] - stamp)
+            if skew > maximum_skew_s:
+                continue
+            fraction = (stamp - left[0]) / (right[0] - left[0])
+            world_position = tuple(a + fraction * (b - a) for a, b in zip(left[2], right[2]))
+            bracket = [{"sim_time_s": row[0], "scene_ned_m": list(row[2])} for row in (left, right)]
         if skew > maximum_skew_s:
             continue
         local = [float(sample[axis]) for axis in AXES]
-        if not all(math.isfinite(v) for v in (*local, *nearest[2])):
+        if not all(math.isfinite(v) for v in (*local, *world_position)):
             raise ValueError("nonfinite_calibration_sample")
-        pairs.append({"sim_time_s": stamp, "skew_s": skew, "model_id": nearest[1],
-                      "scene_position": {"frame": "scene_ned", **dict(zip(AXES, nearest[2]))},
-                      "vehicle_local_position": {"frame": "vehicle_local_ned", **dict(zip(AXES, local))}})
+        paired = {"sim_time_s": stamp, "skew_s": skew, "model_id": nearest[1],
+                  "scene_position": {"frame": "scene_ned", **dict(zip(AXES, world_position))},
+                  "vehicle_local_position": {"frame": "vehicle_local_ned", **dict(zip(AXES, local))}}
+        if bracket is not None:
+            paired["gazebo_pose_bracket"] = bracket
+        pairs.append(paired)
     return pairs
 
 
@@ -214,7 +234,58 @@ def check_context(calibration: dict[str, Any], context: dict[str, Any], *, model
         raise ValueError("calibration_origin_process_or_model_changed")
 
 
-def capture_readonly_calibrations(manifest: dict[str, Any], *, duration_s: float = 3.0) -> list[dict[str, Any]]:
+def preserve_validated_translation(
+    measured: dict[str, Any], previous: dict[str, Any] | None, *, world_sha256: str
+) -> dict[str, Any]:
+    """Revalidate a fixed translation against new synchronized pose pairs."""
+    evidence = measured["evidence"]
+    pairs = evidence["pairs"]
+    fitted = translation_from_calibration(measured)
+    if previous is None:
+        fixed = fitted
+        anchor_version = measured["calibration_version"]
+    else:
+        fields = ("contract_version", "node_id", "scene_id", "map_version", "local_origin_id", "scene_origin",
+                  "transform_version", "axis_alignment", "origin_continuity", "context", "altitude_reference",
+                  "evidence_source")
+        previous_validation = previous["evidence"]["fixed_translation"]
+        if (any(measured[field] != previous[field] for field in fields)
+                or previous_validation["world_sha256"] != world_sha256):
+            raise ValueError("fixed_translation_context_changed")
+        if (timestamp_seconds(measured["source_timestamp"]) <= timestamp_seconds(previous["source_timestamp"])
+                or pairs[0]["sim_time_s"] <= previous["evidence"]["pairs"][-1]["sim_time_s"]):
+            raise ValueError("fixed_translation_samples_not_new")
+        fixed = translation_from_calibration(previous)
+        anchor_version = previous_validation["anchor_calibration_version"]
+    target = tuple(fixed[axis] for axis in AXES)
+    errors = [math.dist(target, [row["scene_position"][axis] - row["vehicle_local_position"][axis]
+                                 for axis in AXES]) for row in pairs]
+    worst = max(errors)
+    if not math.isfinite(worst) or worst > FIXED_TRANSLATION_MAX_ERROR_M:
+        raise ValueError(f"fixed_translation_measurement_error:{worst:.4f}m")
+    return {
+        **measured,
+        "translation_scene_ned_m": dict(zip(("north", "east", "down"), target)),
+        "evidence": {
+            **evidence,
+            "maximum_residual_m": worst,
+            "rms_residual_m": math.sqrt(statistics.mean(error * error for error in errors)),
+            "spawn_offset_error_m": {axis: value + fixed[axis] - fitted[axis]
+                                     for axis, value in evidence["spawn_offset_error_m"].items()},
+            "fixed_translation": {
+                "anchor_calibration_version": anchor_version,
+                "world_sha256": world_sha256,
+                "fitted_translation_scene_ned_m": measured["translation_scene_ned_m"],
+                "maximum_error_m": worst,
+                "maximum_allowed_error_m": FIXED_TRANSLATION_MAX_ERROR_M,
+            },
+        },
+    }
+
+
+def capture_readonly_calibrations(
+    manifest: dict[str, Any], *, duration_s: float = 3.0, interpolate: bool = False
+) -> list[dict[str, Any]]:
     """Integrated sampler: PX4 uORB listener plus Gazebo, zero MAVLink sockets."""
     vehicles = manifest["vehicles"]
     before = {v["node_id"]: read_origin_context(v) for v in vehicles}
@@ -238,7 +309,7 @@ def capture_readonly_calibrations(manifest: dict[str, Any], *, duration_s: float
     results = []
     for vehicle in vehicles:
         node_id = vehicle["node_id"]
-        pairs = pair_samples(poses, samples[node_id], vehicle["gazebo_model_name"])
+        pairs = pair_samples(poses, samples[node_id], vehicle["gazebo_model_name"], interpolate=interpolate)
         result = build_calibration(vehicle, manifest, pairs, before[node_id], read_origin_context(vehicle))
         result["evidence_source"] = "gazebo_pose_and_px4_uorb_vehicle_local_position"
         results.append(result)
