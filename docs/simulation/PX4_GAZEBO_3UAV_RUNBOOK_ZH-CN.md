@@ -261,7 +261,26 @@ collect_health(
 )
 ```
 
-CLI 可读取 Runtime 导出的短期 JSON 快照：
+`start_three_uav.sh` 会在 harness 启动后分离运行 `health_loop.py`。
+它按 `run_id` 绑定活动 manifest，使用运行目录里的 `health_loop.lock` 防止
+重复发布。完成一次收集后按 **6 秒起始间隔**开启下一轮，包含上一轮探测的耗时。
+Runtime 晚于仿真启动时自动等待，harness 停止或切换 run 时退出。
+诊断 PID 位于 `health_loop.pid`，最新完整报告位于运行目录的
+`health/latest.json`，日志默认为 `/tmp/uavswarm-health-loop.log`。
+独立验证可设置 `UAV_SIM_NO_AUTOHEALTH=1`，日志可用 `UAV_SIM_HEALTH_LOG` 指定。
+
+完整集成验收时，Runtime 使用当前 harness 的 `--run-id` 启动。发布器在探测
+结束后从 `/api/simulation/runtime-telemetry` 读取最新节点状态，只向
+`/api/simulation/evidence` 发布本轮证据。缺少 Runtime run 标识时，报告仍可提供
+仿真局部健康，完整系统状态为未知。Runtime run 不一致时拒绝发布。
+
+Integrated 仿真信封有效期 **15 秒**。以约 4.6 秒的现场探测和 6 秒周期为基准，
+为探测抖动和发布留出余量。时间戳来自最后一帧 Gazebo 时钟样本，发布时扣除
+已消耗的有效期，节点位置和心跳分别使用自己的新鲜度门槛。Runtime 状态页按
+收到后经过的时间判断是否过期。`fresh_simulation_health_required` 还要求当前 run、
+受管理进程身份和原始采样时间通过核对。静态场景批准和地面几何按版本绑定。
+
+CLI 可按需读取 Runtime 导出的短期 JSON 快照：
 
 ```bash
 python3 simulation/px4_gazebo/scripts/health_three_uav.py \
