@@ -18,3 +18,17 @@ export function planPreview(expiresAtMs) {
     })),
   };
 }
+
+export function runtimePlanPreview(expiresAtMs) {
+  const preview = planPreview(expiresAtMs);
+  return {
+    ...preview,
+    source: "runtime_sitl_preview",
+    execution_authorized: false,
+    simulation_run_id: "fixture-simulation-run",
+    waypoints: preview.waypoints.map((point, index) => ({
+      ...point, waypoint_id: "fixture-point-" + index,
+      waypoint_role: index === 2 ? "arrival" : "transit",
+    })),
+  };
+}

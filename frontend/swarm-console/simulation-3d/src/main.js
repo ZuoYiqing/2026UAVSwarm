@@ -224,12 +224,17 @@ const vehicleLayer = new VehicleLayer(viewer, positionToWorld);
 const demoFeed = new DemoVehicleFeed();
 const embedded = window.parent !== window;
 const queryParameters = new URLSearchParams(window.location.search);
-const planPreviewEnabled = embedded && queryParameters.get("planPreview") === "fixture";
+const planPreviewMode = queryParameters.get("planPreview");
+const planPreviewEnabled = embedded && ["fixture", "runtime"].includes(planPreviewMode);
 const planPreviewStatus = document.querySelector("#plan-preview-status");
 const planPreviewLayer = planPreviewEnabled ? new PlanPreviewLayer(
   viewer.entities,
   (east, north, up) => Matrix4.multiplyByPoint(reconFrame, new Cartesian3(east, north, up), new Cartesian3()),
-  preview => { planPreviewStatus.hidden = !preview; },
+  preview => {
+    planPreviewStatus.hidden = !preview;
+    if (preview && planPreviewMode === "runtime") planPreviewStatus.textContent = "计划预览 · Runtime（未授权）";
+  },
+  planPreviewMode,
 ) : null;
 if (planPreviewEnabled) {
   for (const control of document.querySelectorAll("[data-flight-control]")) control.hidden = true;
