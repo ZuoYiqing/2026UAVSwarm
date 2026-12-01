@@ -710,26 +710,26 @@ def _execute_flight_action(
             except (ValueError, VehicleRegistryError):
                 current_calibration, status = None, "unavailable"
             if (status == "calibrated" and current_calibration
-                    and (current_calibration.get("context") or {}).get("run_id")
-                    == (goto_calibration.get("context") or {}).get("run_id")
-                    and all(current_calibration.get(key) == goto_calibration.get(key) for key in (
-                        "calibration_version", "session_position_epoch", "translation_scene_ned_m",
-                        "scene_id", "map_version",
-                    ))):
+                    and RUNTIME_STATE_STORE.calibration_matches_action_reference(goto_calibration, current_calibration)):
                 out["arrival_calibration"] = {key: goto_calibration.get(key) for key in (
                     "scene_id", "map_version", "calibration_version", "session_position_epoch",
                     "translation_scene_ned_m",
                 )}
                 out["arrival_calibration"]["simulation_run_id"] = (goto_calibration.get("context") or {}).get("run_id")
+                out["arrival_calibration"]["confirmed_calibration_version"] = current_calibration["calibration_version"]
         if action == "land" and out.get("result") == "pass":
             current_context = RUNTIME_STATE_STORE.ground_landing_context(handle.config.node_id)
             if (landing_context is None or current_context is None
-                    or current_context[0].get("calibration_version") != landing_context[0].get("calibration_version")
-                    or current_context[1].get("world_sha256") != landing_context[1].get("world_sha256")
+                    or not RUNTIME_STATE_STORE.calibration_matches_action_reference(landing_context[0], current_context[0])
                     or current_context[1] != landing_context[1]):
                 reason = "ground_reference_unavailable" if landing_context is None else "ground_reference_changed_or_stale"
                 out.update(result="fail", accepted=False, failure_reason=reason,
                            code=reason, completion_state="unknown")
+            else:
+                out["landing_calibration_versions"] = {
+                    "used": landing_context[0]["calibration_version"],
+                    "confirmed": current_context[0]["calibration_version"],
+                }
         result_event = {
             **_adapter_event("adapter_execution_result", handle, action, result=out),
             "action_id": action_id,

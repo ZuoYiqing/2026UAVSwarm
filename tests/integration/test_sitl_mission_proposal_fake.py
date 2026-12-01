@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.message import Message
 import json
 from types import SimpleNamespace
@@ -509,6 +509,104 @@ def test_off_pad_or_unverified_landing_stops_the_next_sortie(session, monkeypatc
     assert run["result"] == "failed" and run["failure_reason"] == "landing_pad_completion_unverified", run
     assert session.registry.get_vehicle("UAV-02").session.calls[-1] == "land"
     assert session.registry.get_vehicle("UAV-01").session.calls == []
+
+
+def bind_simulation_producer(session):
+    for node in sorted(NODE_IDS):
+        calibration, status = session.store.coordinate_calibration(node)
+        assert status == "calibrated"
+        calibration.update(
+            transform_version="ned-translation-1", evidence_source="gazebo_pose_and_px4_uorb_vehicle_local_position",
+            context={"run_id": session.health["run_id"], "process_identity": {"run_id": session.health["run_id"],
+                     "pid": int(node[-1])}, "origin": {"ref_timestamp": 4000, "xy_reset_counter": 0,
+                     "z_reset_counter": 0}, "model_id": int(node[-1])},
+        )
+        session.store.update_coordinate_calibration(calibration)
+
+
+def renew_calibration(session, node, *, change=None):
+    current, status = session.store.coordinate_calibration(node)
+    assert status == "calibrated"
+    stamp = max(datetime.now(timezone.utc), datetime.fromisoformat(current["source_timestamp"]) + timedelta(microseconds=10))
+    renewal = deepcopy(current)
+    renewal["calibration_version"] = f"{current['local_origin_id']}:{stamp.isoformat()}"
+    if change != "replay":
+        renewal["source_timestamp"] = stamp.isoformat()
+    if change == "expired":
+        renewal["calibration_version"] = current["calibration_version"]
+        renewal["source_timestamp"] = (stamp - timedelta(seconds=61)).isoformat()
+    elif change in {"translation", "transient"}:
+        renewal["translation_scene_ned_m"]["north"] += 0.001
+    elif change == "origin":
+        renewal["context"]["origin"]["xy_reset_counter"] += 1
+        renewal["local_origin_id"] += "-reset"
+    elif change == "epoch":
+        session.registry.get_vehicle(node).session._position_epoch += 1
+    elif change == "map":
+        renewal["map_version"] = "other-map"
+    elif change == "world":
+        renewal["world_sha256"] = "c" * 64
+    public = session.store.update_coordinate_calibration(renewal)
+    assert "_geometry_generation" not in public
+    if change == "transient":
+        session.store.update_coordinate_calibration(current)
+    return current["calibration_version"], renewal["calibration_version"]
+
+
+def test_fresh_identical_geometry_renewal_during_goto_and_land(session, monkeypatch):
+    bind_simulation_producer(session)
+    _, view = preview()
+    assert view["result"] == "ready", view
+    used_and_renewed = []
+
+    def during(gateway_action):
+        def perform(backend, **kwargs):
+            result = gateway_action(backend, **kwargs)
+            used_and_renewed.append(renew_calibration(session, f"UAV-0{backend.session.config.target_system}"))
+            return result
+        return perform
+
+    monkeypatch.setattr(routes.Px4SitlBackend, "execute_goto_action", during(session.goto_adapter))
+    monkeypatch.setattr(routes.Px4SitlBackend, "execute_land_action", during(session.land_adapter))
+    _, run = execute(view)
+    assert run["result"] == "completed" and run["waypoints_reached"] == 3, run
+    assert len(used_and_renewed) == 9 and all(previous != renewed for previous, renewed in used_and_renewed)
+    assert len([row for row in run["step_outcomes"] if row["evidence"].get("sitl_landing")]) == 3
+
+
+@pytest.mark.parametrize("change", ["translation", "origin", "epoch", "map", "world", "replay", "expired", "transient"])
+def test_return_goto_renewal_cannot_hide_real_reference_change(session, monkeypatch, change):
+    bind_simulation_producer(session)
+    _, view = preview()
+
+    def changed_return(backend, **kwargs):
+        result = session.goto_adapter(backend, **kwargs)
+        if kwargs["scene_north_m"] == 0:
+            renew_calibration(session, f"UAV-0{backend.session.config.target_system}", change=change)
+        return result
+
+    monkeypatch.setattr(routes.Px4SitlBackend, "execute_goto_action", changed_return)
+    _, run = execute(view)
+    assert run["result"] == "failed" and run["failure_reason"] == "verified_return_sample_required", run
+    assert run["aborted_at_step"] == "UAV-02-05-land"
+    assert session.registry.get_vehicle("UAV-02").session.calls[-1] == "goto"
+    assert not session.registry.get_vehicle("UAV-01").session.calls
+
+
+def test_land_renewal_with_changed_geometry_is_not_landing_success(session, monkeypatch):
+    bind_simulation_producer(session)
+    _, view = preview()
+
+    def changed_land(backend, **kwargs):
+        result = session.land_adapter(backend, **kwargs)
+        renew_calibration(session, f"UAV-0{backend.session.config.target_system}", change="translation")
+        return result
+
+    monkeypatch.setattr(routes.Px4SitlBackend, "execute_land_action", changed_land)
+    _, run = execute(view)
+    assert run["result"] == "failed" and run["failure_reason"] == "ground_reference_changed_or_stale", run
+    assert session.registry.get_vehicle("UAV-02").session.calls[-1] == "land"
+    assert not session.registry.get_vehicle("UAV-01").session.calls
 
 
 @pytest.mark.parametrize("host,origin,content_type,code", [

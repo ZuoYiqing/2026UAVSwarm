@@ -31,6 +31,8 @@ Simulation 发布本机文件，其他人不能替其签发。v1.0 字段：`con
 
 静态批准按 scene/map/world 绑定（不按健康信封 TTL 作废）；实际预览和**每架**起飞前仍要有同一活跃仿真 run 的新鲜 integrated health、标定、地面参考和三机同 run landed/disarmed、泊位 3D 误差 ≤0.40m（含刚完成的飞机）。`live_conditions` 定义上述泊位范围、LAND 入口水平误差（≤0.50m）与 AGL、本台三维及地面高度容差、最少新鲜地面样本/稳定时窗及位置样本年龄。LAND 入口必须有本轮返台 GOTO 的新样本与随后同 epoch 的台上方位置；通用 1m GOTO 到达不等于可以下降。3 个以上新鲜地面样本、稳定 ≥0.5s、落地且 disarm、位置在本机台证实后才允许新架次。Runtime 不替 Simulation 的独立连续轨迹、净空或最小机间距验收。既有 Policy Gate、动作互斥及完成判据不放宽。
 
+标定 `calibration_version` 含采样时间，不是几何身份。动作期间仅接纳同仿真 run、同 PX4/Gazebo 原点与进程上下文、同会话 position epoch、同 scene/map 及**逐轴完全相同** NED 平移的新鲜重证。真实平移变化、换原点/地图/run、旧样本回放、过期及动作中变了又改回均不可替代原动作证据。Runtime 不修改标定 TTL，不将新测量的不同平移强行视作续期。
+
 常见拒绝：`fresh_simulation_health_required`、`simulation_approval_invalid`、`simulation_run_changed`、`plan_not_approved_by_simulation`、`explicit_execution_order_required`、`complete_flight_sequence_required`、`sitl_reviewed_preview_required`、`landing_entry_outside_approval`、`verified_return_sample_required`、`landing_pad_completion_unverified`。不能把失败/超时自动改成批准重试。
 
 待联合验收提供：Simulation 发布的批准文件和持续的 health/标定、算法受控入口、前端真实请求及人工确认、同一运行的逐步回执/到达样本/落地/截图/耗时。
