@@ -6,6 +6,8 @@ import dashboard from "../../mission-dashboard.js";
 import { RECON_SCENE } from "../src/scene-alignment.js";
 import { VehicleLayer } from "../src/vehicle-layer.js";
 import { VehicleSnapshotState } from "../src/vehicle-snapshot-state.js";
+import { PlanPreviewLayer } from "../src/plan-preview-layer.js";
+import { telemetryEvidence } from "../src/telemetry-evidence.js";
 import { publicSnapshot } from "./fixtures/public-snapshot.js";
 
 const json = path => JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
@@ -57,7 +59,8 @@ function observer(t) {
     assert.equal(line.properties.semantic.getValue(), "telemetry_trail");
     return line.polyline.positions.getValue().map(xyz);
   }
-  return { entities, state, frame, marker, trail, position: () => xyz(marker().position?.getValue()) };
+  const evidence = () => telemetryEvidence(state.scene, state.lastSnapshot, state.statusAt(), layer);
+  return { entities, state, frame, marker, trail, evidence, position: () => xyz(marker().position?.getValue()) };
 }
 
 test("proposed geometry is not a full vehicle snapshot or a Runtime execution", t => {
@@ -201,4 +204,54 @@ test("LIVE ignores coverage for a different map but retains verified waypoints",
   assert.equal(mission.coverageGrid, null);
   assert.equal(mission.coveragePercent, null);
   assert.equal(dashboard.missionMap(mission, null), null);
+});
+
+test("three-node display evidence distinguishes frozen coordinates from the latest reported sample", t => {
+  const view = observer(t);
+  assert.equal(view.evidence().accepted_snapshot, null);
+  view.frame(0, [0, 8, 0]);
+  view.frame(1000, routeNed[0], (_, v) => { v.telemetry.stale = true; });
+  const evidence = view.evidence();
+  assert.deepEqual(evidence.rendered_scene, { scene_id: RECON_SCENE.scene_id, map_version: RECON_SCENE.map_version });
+  assert.equal(evidence.transport, "parent");
+  assert.equal(evidence.accepted_snapshot.source.label, "FIXTURE ONLY");
+  assert.equal(evidence.accepted_snapshot.envelope_timestamp_ms, epoch + 1000);
+  assert.equal(evidence.accepted_snapshot.received_at_ms, epoch + 1000);
+  assert.deepEqual(evidence.vehicles.map(v => [v.node_id, v.position_status, v.telemetry_trail_points]), [
+    ["UAV-01", "displayed_fresh", 1], ["UAV-02", "displayed_last_known", 1], ["UAV-03", "displayed_fresh", 1],
+  ]);
+  const subjectEvidence = evidence.vehicles[1];
+  assert.equal(subjectEvidence.reported_spatial.sample_timestamp, new Date(epoch + 1000).toISOString());
+  assert.equal(subjectEvidence.displayed_position_enu_m.east_m, 8);
+  assert.equal(subjectEvidence.telemetry_trail_draw_enabled, false);
+  view.frame(2000, [3, 9, -2], raw => {
+    raw.vehicles[0].spatial.scene_pose.position_m = { x: 4, y: 1, z: -1 };
+    raw.vehicles[2].spatial.scene_pose.position_m = { x: 5, y: -9, z: -3 };
+  });
+  const recovered = view.evidence().vehicles;
+  assert.deepEqual(recovered.map(v => v.displayed_position_enu_m), [
+    { east_m: 1, north_m: 4, up_m: 1 },
+    { east_m: 9, north_m: 3, up_m: 2 },
+    { east_m: -9, north_m: 5, up_m: 3 },
+  ]);
+  assert.ok(recovered.every(v => v.telemetry_trail_draw_enabled && v.telemetry_trail_points === 2));
+  subjectEvidence.displayed_position_enu_m.east_m = 1000;
+  assert.equal(view.evidence().vehicles[1].displayed_position_enu_m.east_m, 9);
+});
+
+test("three fixture plan markers are not a vehicle snapshot or three arrivals", t => {
+  const view = observer(t);
+  const planLayer = new PlanPreviewLayer(view.entities, (e, n, u) => new Cartesian3(e, n, u));
+  planLayer.setScene(RECON_SCENE);
+  const waypoints = [0, 1, 2].map(i => ({
+    step_id: "fixture-" + i, node_id: "UAV-0" + (i + 1), north_m: i, east_m: i, down_m: -5,
+  }));
+  assert.equal(planLayer.apply({
+    version: "1.0", plan_id: "fixture-preview", scene_id: RECON_SCENE.scene_id,
+    map_version: RECON_SCENE.map_version, frame: "scene_ned", expires_at_ms: epoch + 5000, waypoints,
+  }, epoch), true);
+  assert.equal(planLayer.summary.waypointCount, 3);
+  assert.deepEqual(view.evidence().vehicles, []);
+  assert.equal(view.evidence().accepted_snapshot, null);
+  assert.equal(dashboard.runtimeMissionProgress(noRun), null);
 });

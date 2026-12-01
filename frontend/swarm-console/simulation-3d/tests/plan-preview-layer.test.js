@@ -4,14 +4,14 @@ import { Cartesian3, EntityCollection, PolylineDashMaterialProperty } from "cesi
 import { createParentMessageHandler } from "../src/parent-bridge.js";
 import { PlanPreviewLayer } from "../src/plan-preview-layer.js";
 import { QINGLAN_SCENE, RECON_SCENE } from "../src/scene-alignment.js";
-import { planPreview } from "./fixtures/plan-preview.js";
+import { planPreview, runtimePlanPreview } from "./fixtures/plan-preview.js";
 
 const now = 1000;
 const expires = now + 60_000;
 const origin = "http://127.0.0.1:5178";
-function setup({ enabled = true, topLevel = false } = {}) {
+function setup({ enabled = true, topLevel = false, mode = "fixture" } = {}) {
   const entities = new EntityCollection();
-  const layer = new PlanPreviewLayer(entities, (east, north, up) => new Cartesian3(east, north, up));
+  const layer = new PlanPreviewLayer(entities, (east, north, up) => new Cartesian3(east, north, up), undefined, mode);
   layer.setScene(RECON_SCENE);
   const measured = entities.add({ properties: { semantic: "telemetry_trail" }, position: new Cartesian3(9, 3, 2) });
   const parentWindow = {};
@@ -99,4 +99,53 @@ test("expiry and scene transition remove the overlay without changing the teleme
   assert.equal(post(planPreview(expires)), false);
   layer.setScene(RECON_SCENE);
   assert.equal(layer.summary, null);
+});
+
+test("Runtime preview retains three assignments and waypoint roles without reporting arrivals", () => {
+  const { post, layer, previewEntities } = setup({ mode: "runtime" });
+  const runtime = runtimePlanPreview(expires);
+  runtime.waypoints = runtime.waypoints.slice(0, 4).map((point, index) => ({
+    ...point,
+    node_id: ["UAV-02", "UAV-01", "UAV-03", "UAV-02"][index],
+    waypoint_role: index === 3 ? "transit" : "arrival",
+  }));
+  assert.equal(post(runtime), true);
+  assert.equal(layer.summary.source, "runtime_sitl_preview");
+  assert.equal(layer.summary.simulationRunId, runtime.simulation_run_id);
+  assert.equal(layer.summary.waypointCount, 4);
+  assert.equal("runId" in layer.summary, false);
+  assert.equal("arrivals" in layer.summary, false);
+  const lines = previewEntities().filter(e => e.polyline);
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].properties.node_id.getValue(), "UAV-02");
+  const points = previewEntities().filter(e => e.point);
+  assert.deepEqual(points.map(e => [
+    e.properties.node_id.getValue(), e.properties.waypoint_id.getValue(),
+    e.properties.waypoint_role.getValue(), e.point.pixelSize.getValue(),
+  ]), [
+    ["UAV-02", "fixture-point-0", "arrival", 11],
+    ["UAV-02", "fixture-point-3", "transit", 8],
+    ["UAV-01", "fixture-point-1", "arrival", 11],
+    ["UAV-03", "fixture-point-2", "arrival", 11],
+  ]);
+});
+
+test("Runtime preview fails closed on authority, simulation identity and unrecognized waypoint roles", () => {
+  const runtime = runtimePlanPreview(expires);
+  assert.equal(setup().post(runtime), false);
+  for (const rejected of [
+    planPreview(expires),
+    { ...runtime, source: "unknown" },
+    { ...runtime, execution_authorized: true },
+    { ...runtime, execution_authorized: undefined },
+    { ...runtime, simulation_run_id: "" },
+    { ...runtime, waypoints: [{ ...runtime.waypoints[0], waypoint_id: "" }] },
+    { ...runtime, waypoints: [{ ...runtime.waypoints[0], waypoint_role: "reached" }] },
+  ]) {
+    const { post, layer, entities, measured } = setup({ mode: "runtime" });
+    assert.equal(post(runtime), true);
+    assert.equal(post(rejected), false);
+    assert.equal(layer.summary, null);
+    assert.deepEqual(entities.values, [measured]);
+  }
 });
