@@ -69,7 +69,7 @@
   }
 
   async function request(path, options = {}) {
-    const baseUrl = getConfiguredBaseUrl().replace(/\/+$/, "");
+    const baseUrl = (options.baseUrl ?? getConfiguredBaseUrl()).replace(/\/+$/, "");
     const url = `${baseUrl}${path}`;
     const controller = new AbortController();
     const timeoutMs = options.timeoutMs || DEFAULT_TIMEOUT_MS;
@@ -90,6 +90,8 @@
         headers,
         body: options.body === undefined ? undefined : JSON.stringify(options.body),
         signal: controller.signal,
+        cache: options.cache,
+        redirect: options.redirect,
       });
       // Keep the deadline active until the response body is fully received.
       text = await response.text();
@@ -130,17 +132,38 @@
     return payload;
   }
 
-  function planMission(body, opts = {}) {
+  function planningPreview(path, body, opts = {}) {
     const configured = Number(new URLSearchParams(global.location?.search).get("planTimeoutMs"));
     const defaultTimeoutMs = Number.isInteger(configured) && configured > 0 && configured <= 2_147_483_647
       ? configured
       : DEFAULT_PLAN_TIMEOUT_MS;
-    return request("/planner/plan-mission", {
+    return request(path, {
       method: "POST",
       body,
       timeoutMs: opts.timeoutMs ?? defaultTimeoutMs,
       slowHintMs: opts.slowHintMs ?? PLAN_SLOW_HINT_MS,
       onSlow: opts.onSlow,
+    });
+  }
+
+  function isLocalSitlRuntime(baseUrl) {
+    try {
+      const url = new URL(baseUrl);
+      return url.protocol === "http:" && ["127.0.0.1", "localhost"].includes(url.hostname)
+        && url.pathname.replace(/\/+$/, "") === "/api" && !url.username && !url.password && !url.search && !url.hash;
+    } catch (_error) {
+      return false;
+    }
+  }
+
+  async function approveSitlPreview(baseUrl, previewId, operatorId) {
+    if (baseUrl !== getConfiguredBaseUrl() || !isLocalSitlRuntime(baseUrl)
+      || !/^sitl-preview-[0-9a-f]{32}$/.test(previewId) || typeof operatorId !== "string" || !operatorId.trim()) {
+      throw Object.assign(new Error("本机 SITL 预览或人工确认身份无效"), { kind: "sitl_approval_invalid" });
+    }
+    return request("/plans/execute", {
+      baseUrl, method: "POST", redirect: "error",
+      body: { preview_id: previewId, operator_id: operatorId.trim(), decision: "approve" },
     });
   }
 
@@ -164,7 +187,11 @@
       body,
       timeoutMs: landTimeoutMs(body),
     }),
-    planMission,
+    planMission: (body, opts) => planningPreview("/planner/plan-mission", body, opts),
+    sitlPlanPreview: (objective, opts) => planningPreview("/plans/preview", { objective }, opts),
+    sitlPlanExecution: planId => request(`/plans/execution?plan_id=${encodeURIComponent(planId)}`, { cache: "no-store" }),
+    isLocalSitlRuntime,
+    approveSitlPreview,
     replayLast: (n = 20) => request(`/replay?n=${encodeURIComponent(n)}`),
     capabilities: () => request("/capabilities"),
     events: (n = 50) => request(`/events?n=${encodeURIComponent(n)}`),
@@ -177,7 +204,7 @@
     telemetryLatest: () => request("/telemetry/latest"),
     snapshot: () => request("/snapshot"),
     vehicleSnapshot: () => request("/vehicle-snapshot"),
-    missionProgress: () => request("/mission/progress"),
+    missionProgress: () => request("/mission/progress", { cache: "no-store" }),
     demoState: () => request("/demo/state"),
     demoInject: body => request("/demo/inject", { method: "POST", body }),
     demoClear: body => request("/demo/clear", { method: "POST", body }),

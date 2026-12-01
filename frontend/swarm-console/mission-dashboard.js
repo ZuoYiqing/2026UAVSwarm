@@ -144,13 +144,34 @@
     return Number.isSafeInteger(reached) && Number.isSafeInteger(total) && reached >= 0 && reached <= total;
   }
 
+  function verifiedSitlArrivals(report) {
+    if (!hasId(report.simulation_run_id) || !["running", "completed"].includes(report.status)
+      || !Array.isArray(report.waypoint_arrivals) || report.waypoints_total !== 3) return null;
+    const identity = ["mission_id", "run_id", "simulation_run_id", "scene_id", "map_version"];
+    const unique = new Map(["waypoint_id", "step_id", "node_id", "action_id"].map((field) => [field, new Set()]));
+    const verified = [];
+    for (const row of report.waypoint_arrivals) {
+      if (row?.status !== "verified" || row.frame !== "scene_ned"
+        || (row.waypoint_role != null && row.waypoint_role !== "arrival")
+        || !Number.isFinite(time(row.sample_timestamp))
+        || identity.some((key) => row[key] !== report[key])
+        || [...unique].some(([key, values]) => !hasId(row[key]) || values.has(row[key]))) continue;
+      for (const [key, values] of unique) values.add(row[key]);
+      verified.push(row);
+    }
+    return verified.length === report.waypoints_reached ? verified : null;
+  }
+
   function runtimeMissionProgress(payload) {
     if (payload?.contract_version !== "1.0" || payload.source !== "runtime_plan_executor" || payload.mode !== "LIVE"
       || !executionStates.has(payload.status) || !Number.isFinite(time(payload.source_timestamp))
       || ![payload.mission_id, payload.run_id, payload.scene_id, payload.map_version].every(hasId)) return null;
 
+    const isSitlReport = Object.hasOwn(payload, "waypoint_arrivals") || Object.hasOwn(payload, "simulation_run_id");
+    const arrivals = isSitlReport ? verifiedSitlArrivals(payload) : null;
     const verifiedWaypoints = payload.completion_basis === "verified_waypoints"
       && waypointCountsValid(payload) && payload.waypoints_total > 0
+      && (!isSitlReport || arrivals !== null)
       && pct(payload.completion_pct) !== null
       && Math.abs(payload.completion_pct - 100 * payload.waypoints_reached / payload.waypoints_total) <= 0.005001;
     const report = payload.coverage;
@@ -183,6 +204,7 @@
       }),
       sceneId: payload.scene_id,
       mapVersion: payload.map_version,
+      ...(isSitlReport ? { simulationRunId: payload.simulation_run_id, waypointArrivals: verifiedWaypoints ? arrivals : null } : {}),
     };
     if (progress.coveragePercent !== null) {
       // The Runtime reports unrounded rates. Allow floating-point noise in the area ratio.

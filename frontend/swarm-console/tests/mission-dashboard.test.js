@@ -37,7 +37,7 @@ function harness(href = "http://127.0.0.1:5178/", apiOverrides = {}) {
   const intervals = [];
   const listeners = {};
   const slots = new Map(["app", "stage-title", "stage-content", "stage-indicators", "slot-banner", "slot-content",
-    "mission-fixture-candidate", "mission-fixture-progress"]
+    "mission-fixture-candidate", "mission-fixture-progress", "sitl-plan-preview"]
     .map(id => [id, { innerHTML:"", dataset:{}, addEventListener:(type,fn) => { listeners[type]=fn; } }]));
   const api = {
     getConfiguredBaseUrl:() => "http://127.0.0.1:8765/api",
@@ -67,6 +67,218 @@ function harness(href = "http://127.0.0.1:5178/", apiOverrides = {}) {
   return { api, calls, run, timers, listeners, slots, html:id => slots.get(id).innerHTML,
     tick:s => { elapsed=s*1000; intervals.find(timer=>timer.ms===1000).callback(); } };
 }
+
+function sitlPreviewReply() {
+  const assignments = [1, 2, 3].map((id) => ({
+    task_id: `task-${id}`, node_id: `UAV-0${id}`, reason_code: `reason-${id}`, explanation: "夹具分工依据",
+  }));
+  const execution_order = ["task-3", "task-1", "task-2"];
+  const steps = [3, 1, 2].map((id) => ({
+    step_id: `step-${id}`, node_id: `UAV-0${id}`, action_type: "goto",
+    waypoint_id: `waypoint-${id}`, waypoint_role: "arrival", params: { north_m: id, east_m: 0, down_m: -1 },
+  }));
+  return {
+    contract_version: "1.0", result: "ready", execution_authorized: false, plan_source: "algorithm",
+    candidate: { assignments, execution_order }, preview_id: "test-preview", simulation_run_id: "test-sitl-run",
+    approval_expires_in_s: 300,
+    plan: { plan_id: "test-preview", scene_id: "test-scene", map_version: "test-map", coordinate_frame: "scene_ned", steps },
+  };
+}
+
+test("the SITL preview shows Runtime's algorithm order and arrival destinations without submitting an execution", async () => {
+  const objectives = [];
+  const h = harness(undefined, { sitlPlanPreview: async (objective) => {
+    objectives.push(objective);
+    return sitlPreviewReply();
+  } });
+  h.run('setPage("planning"); setTemplatePlanObjective("三机分区飞抵，悬停后返回并降落。")');
+  await h.run("previewSitlPlan()");
+  assert.deepEqual(objectives, ["三机分区飞抵，悬停后返回并降落。"]);
+  const html = h.html("sitl-plan-preview");
+  assert.match(html, /算法分工 · Runtime 计划预览 · 未授权执行/);
+  assert.match(html, /task-3.*UAV-03.*waypoint-3.*task-1.*UAV-01.*waypoint-1.*task-2.*UAV-02.*waypoint-2/s);
+  assert.match(html, /Runtime 有序步骤.*step-3.*step-1.*step-2/s);
+  assert.doesNotMatch(html, /确认执行|本地模型识别/);
+});
+
+test("the SITL preview reports the Runtime refusal and clears the old assignments", async () => {
+  const h = harness(undefined, { sitlPlanPreview: async () => sitlPreviewReply() });
+  h.run('setPage("planning"); setTemplatePlanObjective("任务")');
+  await h.run("previewSitlPlan()");
+  h.api.sitlPlanPreview = async () => {
+    const error = new Error("HTTP 409");
+    error.payload = { contract_version: "1.0", result: "blocked", execution_authorized: false,
+      failure_reason: "plan_not_approved_by_simulation", detail: { field: "map_version" } };
+    throw error;
+  };
+  await h.run("previewSitlPlan()");
+  const html = h.html("sitl-plan-preview");
+  assert.match(html, /plan_not_approved_by_simulation/);
+  assert.match(html, /map_version/);
+  assert.doesNotMatch(html, /waypoint-1|Runtime 有序步骤/);
+});
+
+test("an edited objective discards a late SITL preview and authorized previews are invalid", async () => {
+  let resolve;
+  const h = harness(undefined, { sitlPlanPreview: () => new Promise((finish) => { resolve = finish; }) });
+  h.run('setPage("planning"); setTemplatePlanObjective("旧任务")');
+  const pending = h.run("previewSitlPlan()");
+  h.run('setTemplatePlanObjective("新任务")');
+  resolve(sitlPreviewReply());
+  await pending;
+  assert.doesNotMatch(h.html("sitl-plan-preview"), /test-preview|waypoint-1/);
+  h.api.sitlPlanPreview = async () => ({ ...sitlPreviewReply(), execution_authorized: true });
+  await h.run("previewSitlPlan()");
+  assert.match(h.html("sitl-plan-preview"), /预览授权字段不符合契约/);
+  assert.doesNotMatch(h.html("sitl-plan-preview"), /test-preview|waypoint-1/);
+});
+
+test("an explicit operator decision is gated on the current SITL run and is not reposted after a timeout", async () => {
+  const replies = [];
+  const preview = sitlPreviewReply();
+  preview.snapshot_id = "runtime-snapshot";
+  preview.plan.mission_type = "sitl_three_vehicle_arrival";
+  const h = harness(undefined, {
+    isLocalSitlRuntime: base => base === "http://127.0.0.1:8765/api",
+    sitlPlanPreview: async () => preview,
+    approveSitlPreview: async (...args) => {
+      replies.push(args);
+      throw Object.assign(new Error("timed out"), { kind: "timeout" });
+    },
+  });
+  h.run('setPage("planning"); setTemplatePlanObjective("测试任务")');
+  await h.run("previewSitlPlan()");
+  assert.deepEqual(replies, []);
+  h.run(`state.apiStatus = "live"; state.sitlHealthCurrent = true;
+    state.simulationStatus = { evidence_fresh: true, scene_id: "test-scene", map_version: "test-map", evidence: [{ run_id: "stale" }] };
+    state.sitlPreview.operatorId = "qa";`);
+  await h.run("confirmSitlPlan()");
+  assert.deepEqual(replies, []);
+  h.run('state.simulationStatus.evidence[0].run_id = "test-sitl-run"');
+  await h.run("confirmSitlPlan()");
+  await h.run("confirmSitlPlan()");
+  assert.deepEqual(replies, [["http://127.0.0.1:8765/api", "test-preview", "qa"]]);
+  assert.equal(h.run("Boolean(state.sitlApproval.terminal)"), false);
+  assert.match(h.run("sitlExecutionEvidenceContent()"), /正在读取原计划状态/);
+  h.run(`acceptSitlApprovalReceipt(state.sitlApproval, {
+    result: "running", execution_scope: "sitl", run_id: "runtime-run", simulation_run_id: "test-sitl-run",
+    snapshot_id: "runtime-snapshot", plan: state.sitlPreview.result.plan,
+  });`);
+  assert.equal(h.run("state.sitlApproval.runId"), "runtime-run");
+  assert.equal(replies.length, 1);
+});
+
+test("the parent sends Runtime's ordered waypoint projection only to its current twin and expires it", async () => {
+  const preview = sitlPreviewReply();
+  preview.plan.steps.splice(1, 0, {
+    ...preview.plan.steps[0], step_id: "step-3-return", waypoint_id: "return-3", waypoint_role: "transit",
+  });
+  const h = harness(undefined, { sitlPlanPreview: async () => preview });
+  const sent = [];
+  const frame = { contentWindow: { postMessage: (data, origin) => sent.push({ data, origin }) } };
+  const ready = { origin: "http://127.0.0.1:5179", source: frame.contentWindow, data: {
+    type: "uav-swarm/simulation-ready", payload: { integration: "parent-snapshot", contractVersion: "1.0" },
+  } };
+  const now = Date.parse(stamp(0));
+  h.run(`Date.now = () => ${now}; setPage("planning"); setTemplatePlanObjective("测试任务")`);
+  await h.run("previewSitlPlan()");
+  h.run('setPage("twin")');
+  assert.match(h.run("simulationFrame()"), /planPreview=runtime/);
+  h.slots.set("simulation-frame", frame);
+  h.listeners.message({ ...ready, source: {} });
+  assert.equal(sent.length, 0);
+  h.listeners.message(ready);
+  assert.deepEqual(JSON.parse(JSON.stringify(sent[0])), { origin: ready.origin, data: {
+    type: "uav-swarm/plan-preview", payload: {
+      version: "1.0", source: "runtime_sitl_preview", execution_authorized: false,
+      plan_id: "test-preview", simulation_run_id: "test-sitl-run", scene_id: "test-scene", map_version: "test-map",
+      frame: "scene_ned", expires_at_ms: now + 300_000,
+      waypoints: preview.plan.steps.map(({ params, action_type, ...waypoint }) => ({ ...waypoint, ...params })),
+    },
+  } });
+  h.run(`Date.now = () => ${now + 300_000}`);
+  h.timers.find(({ ms }) => ms === 300_000).callback();
+  assert.equal(sent.at(-1).data.payload, null);
+});
+
+test("SITL waypoint progress requires distinct Runtime receipts from one active execution", () => {
+  const identity = {
+    mission_id: "sitl-plan", run_id: "execution-proof", simulation_run_id: "simulation-proof",
+    scene_id: "same-scene", map_version: "same-map",
+  };
+  const base = {
+    ...identity, contract_version: "1.0", source: "runtime_plan_executor", mode: "LIVE",
+    status: "running", source_timestamp: stamp(2), completion_basis: "verified_waypoints",
+    completion_pct: 100, waypoints_reached: 3, waypoints_total: 3,
+  };
+  const arrivals = [1, 2, 3].map((i) => ({
+    ...identity, status: "verified", frame: "scene_ned", sample_timestamp: stamp(i),
+    step_id: `step-${i}`, action_id: `action-${i}`, waypoint_id: `waypoint-${i}`, node_id: `UAV-0${i}`,
+  }));
+  const progress = (waypoint_arrivals, extra = {}) => dashboard.runtimeMissionProgress({
+    ...base, ...extra, waypoint_arrivals,
+  });
+  assert.equal(progress([...arrivals, arrivals[0]]).waypointsReached, 3);
+  assert.equal(progress([arrivals[0], arrivals[1], arrivals[1]]).waypointsReached, null);
+  assert.equal(progress([arrivals[0], arrivals[1], { ...arrivals[2], run_id: "old" }]).waypointsReached, null);
+  assert.equal(progress([arrivals[0], arrivals[1], { ...arrivals[2], waypoint_role: "transit" }]).waypointsReached, null);
+  assert.equal(progress(arrivals, { status: "failed" }).waypointsReached, null);
+});
+
+test("an older Runtime GET reply cannot replace a newer run or revive progress after a failed read", () => {
+  const h = harness();
+  const latest = {
+    contract_version: "1.0", source: "runtime_plan_executor", status: "running", mode: "LIVE",
+    mission_id: "shared-plan", run_id: "current", scene_id: "scene", map_version: "map",
+    source_timestamp: stamp(2), completion_basis: "verified_waypoints",
+    waypoints_reached: 1, waypoints_total: 3, completion_pct: 33.33,
+  };
+  const replay = { ...latest, run_id: "previous", status: "completed",
+    source_timestamp: stamp(1), waypoints_reached: 3, completion_pct: 100 };
+  const receive = value => h.run(`updateMissionDashboard({ missionProgress: { status: "fulfilled", value: ${JSON.stringify(value)} } });`);
+  receive(latest);
+  receive(replay);
+  assert.equal(h.run("state.mission.runId"), "current");
+  assert.equal(h.run("state.mission.waypointsReached"), 1);
+  h.run('updateMissionDashboard({ missionProgress: { status: "rejected" } });');
+  receive(replay);
+  assert.equal(h.run("state.mission"), null);
+  assert.equal(h.run("state.missionStatus"), "error");
+});
+
+test("SITL progress only attaches to the current simulation and Runtime's confirmed execution identity", () => {
+  const h = harness();
+  const identity = {
+    mission_id: "shared-plan", run_id: "current", simulation_run_id: "current-sim", scene_id: "scene", map_version: "map",
+  };
+  const latest = {
+    ...identity, contract_version: "1.0", source: "runtime_plan_executor", status: "running", mode: "LIVE",
+    source_timestamp: stamp(2), completion_basis: "verified_waypoints",
+    waypoints_reached: 1, waypoints_total: 3, completion_pct: 33.33,
+    waypoint_arrivals: [{
+      ...identity, status: "verified", frame: "scene_ned", sample_timestamp: stamp(1),
+      action_id: "act-1", step_id: "step-1", node_id: "UAV-01", waypoint_id: "p1",
+    }],
+  };
+  const simulation = { evidence_fresh: true, scene_id: "scene", map_version: "map", evidence: [{ run_id: "current-sim" }] };
+  const receipt = { result: "running", execution_scope: "sitl", run_id: "current", simulation_run_id: "current-sim",
+    plan: { plan_id: "shared-plan", scene_id: "scene", map_version: "map",
+      steps: [{ action_type: "goto", waypoint_role: "arrival", step_id: "step-1", node_id: "UAV-01", waypoint_id: "p1" }] } };
+  const receive = (progress, receipt, simulation) => h.run(`updateMissionDashboard(${JSON.stringify({
+    missionProgress: { status: "fulfilled", value: progress },
+    sitlPlanExecution: { status: "fulfilled", value: receipt },
+    simulationStatus: { status: "fulfilled", value: simulation },
+  })});`);
+  receive(latest, { ...receipt, run_id: null }, simulation);
+  assert.equal(h.run("state.mission"), null);
+  receive(latest, receipt, simulation);
+  assert.equal(h.run("state.mission.waypointsReached"), 1);
+  receive({ ...latest, run_id: "old", source_timestamp: stamp(3) }, receipt, simulation);
+  assert.equal(h.run("state.mission.runId"), "current");
+  receive(latest, receipt, { ...simulation, evidence: [{ run_id: "new-sim" }] });
+  assert.equal(h.run("state.mission"), null);
+  assert.equal(h.run("state.missionStatus"), "stale");
+});
 
 test("audit merges envelopes, raw replay and projections without inventing adapter stages", () => {
   const projection = {...allow, type:undefined, action_id:undefined, decision_id:"generated-id"};
@@ -740,7 +952,7 @@ test("the planning fixture refuses ambiguous, unsupported and cross-map candidat
   await h.run('confirmFixtureExecution("fake-acceptance-operator")');
   assert.equal(h.approvals.length, 0);
   const regularConsole = harness();
-  assert.match(regularConsole.run("planningPage()"), /等待算法提供校验过的载具分工/);
+  assert.match(regularConsole.run("planningPage()"), /预览三机分工/);
   assert.doesNotMatch(regularConsole.run("planningPage()"), /确认并执行/);
 });
 

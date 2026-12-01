@@ -1253,6 +1253,7 @@ a.button {
 .planning-algorithm { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .planning-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .planning-table { overflow: auto; }
+.table .sitl-assignment-reason { min-width: 9rem; white-space: normal; }
 .plan-preview-fields {
   display: grid;
   grid-template-columns: minmax(0, max-content) minmax(0, 1fr);

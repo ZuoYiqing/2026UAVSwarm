@@ -17,6 +17,7 @@ const navItems = [
 ];
 
 const ACTION_STORAGE_KEY = "swarm-console.pending-actions.v1";
+const SITL_APPROVAL_STORAGE_KEY = "swarm-console.pending-sitl-approval.v1";
 const dashboard = window.SwarmMissionDashboard;
 const missionPhases = new Map([["running", "执行中"], ["completed", "已完成"], ["failed", "失败"], ["blocked", "受阻"]]);
 const fixtureReceiptNames = new Map([
@@ -26,7 +27,7 @@ const fixtureReceiptNames = new Map([
 // The browser Runtime API provides no plan-write transport. Tests inject this adapter in memory.
 const missionFixture = window.SwarmRuntimeApi?.missionFixture;
 const FIXTURE_PLAN_PREVIEW_TTL_MS = 60_000;
-let fixturePreviewFrame = null;
+let planPreviewFrame = null;
 const pageParams = new URL(window.location?.href || "http://127.0.0.1:5178/").searchParams;
 const stageMode = pageParams.get("mode") === "stage";
 const builtInDemo = stageMode && pageParams.get("source") !== "live";
@@ -60,6 +61,9 @@ const state = {
   lastBackendResult: null,
   lastActionResult: null,
   templatePlan: { objective: "", inFlight: false, slowHint: "", reply: null, error: null },
+  sitlPreview: {},
+  sitlApproval: loadSitlApproval(),
+  sitlHealthCurrent: false,
   fixturePlan: {},
   semanticPreview: {},
   semanticPreviewDetailsOpen: false,
@@ -90,6 +94,9 @@ const state = {
   decisionsLoaded: false,
   lifecycleLoaded: false,
   mission: null,
+  lastMissionReport: null,
+  lastMissionReceipt: null,
+  retiredMissionRuns: new Set(),
   missionStatus: "waiting",
   links: new Map(),
   linkTrends: new Map(),
@@ -409,6 +416,22 @@ async function syncRuntimeState(options = {}) {
     const results = await Promise.allSettled(Object.values(calls));
     if (state.apiBaseUrl !== source) return;
     const resultsByKey = Object.fromEntries(keys.map((key, index) => [key, results[index]]));
+    const approval = state.sitlApproval;
+    const missionProgress = resultsByKey.missionProgress?.value;
+    const planToRead = approval && !approval.terminal ? approval.planId : missionProgress?.simulation_run_id ? missionProgress.mission_id : null;
+    if (typeof planToRead === "string" && planToRead && api.sitlPlanExecution) {
+      [resultsByKey.sitlPlanExecution] = await Promise.allSettled([api.sitlPlanExecution(planToRead)]);
+      if (state.apiBaseUrl !== source) return;
+      const observed = resultsByKey.sitlPlanExecution;
+      if (approval?.planId === planToRead && !approval.terminal) {
+        if (observed.status === "fulfilled") {
+          acceptSitlApprovalReceipt(approval, observed.value);
+        } else {
+          const reason = observed.reason?.payload?.error || observed.reason?.kind || "回执读取失败";
+          approval.feedback = `${reason} · 正在核对原计划状态。`;
+        }
+      }
+    }
     const required = keys.filter(key => !optional.has(key));
     const failed = required.filter(key => resultsByKey[key].status === "rejected");
     for (const key of required) {
@@ -632,9 +655,10 @@ function fleetPreview() {
 function simulationFrame() {
   const alignment = simulationAlignmentStatus();
   let source = builtInDemo ? new URL("?mode=demo", state.simulationUrl).href : state.simulationUrl;
-  if (fixturePlanPreviewPage()) {
+  const previewMode = planPreviewMode();
+  if (previewMode) {
     const url = new URL(source, window.location.href);
-    url.searchParams.set("planPreview", "fixture");
+    url.searchParams.set("planPreview", previewMode);
     source = url.href;
   }
   return `<div class="simulation-frame-wrap">
@@ -654,39 +678,50 @@ function simulationOrigin() {
   }
 }
 
-function fixturePlanPreviewPage() {
-  return Boolean(missionFixture) && !stageMode && state.page === "twin";
+function planPreviewMode() {
+  if (stageMode || state.page !== "twin") return null;
+  if (missionFixture) return "fixture";
+  return state.sitlPreview.inFlight || state.sitlPreview.result?.plan ? "runtime" : null;
 }
 
-function currentFixturePlanPreview() {
-  const preview = state.fixturePlan.preview;
+function planPreviewDraft() {
+  return missionFixture ? state.fixturePlan : state.sitlPreview;
+}
+
+function currentPlanPreview() {
+  const { preview } = planPreviewDraft();
   return preview && Date.now() < preview.expires_at_ms ? preview : null;
 }
 
-function syncFixturePlanPreview() {
-  if (!fixturePlanPreviewPage()) return;
-  const payload = currentFixturePlanPreview();
-  const control = document.getElementById("fixture-plan-preview-clear");
+function syncPlanPreview() {
+  const mode = planPreviewMode();
+  if (!mode) return;
+  const payload = currentPlanPreview();
+  const control = document.getElementById(`${mode}-plan-preview-clear`);
   if (control) control.disabled = payload === null;
   const frame = document.getElementById("simulation-frame");
   const origin = simulationOrigin();
-  if (frame !== fixturePreviewFrame || !frame?.contentWindow || !state.simulationReady || !origin) return;
+  if (frame !== planPreviewFrame || !frame?.contentWindow || !state.simulationReady || !origin) return;
   frame.contentWindow.postMessage({ type: "uav-swarm/plan-preview", payload }, origin);
 }
 
-function clearFixturePlanPreview() {
-  const draft = state.fixturePlan;
+function clearPlanPreview(draft = planPreviewDraft()) {
   if (!draft.preview) return;
   window.clearTimeout(draft.previewTimer);
   draft.previewTimer = null;
   draft.preview = null;
-  syncFixturePlanPreview();
+  syncPlanPreview();
 }
 
 function setFixturePlanDraft(draft = {}) {
   if (state.fixturePlan.previewTimer != null) window.clearTimeout(state.fixturePlan.previewTimer);
   state.fixturePlan = draft;
-  syncFixturePlanPreview();
+  syncPlanPreview();
+}
+
+function setSitlPreviewDraft(draft = {}) {
+  clearPlanPreview(state.sitlPreview);
+  state.sitlPreview = draft;
 }
 
 async function postVehicleSnapshot() {
@@ -771,32 +806,90 @@ function selectVehicle(nodeId, { fromSimulation = false } = {}) {
   if (!fromSimulation) syncSelectionToSimulation(nodeId);
 }
 
-function updateMissionDashboard(reads) {
-  if (!dashboard) return;
-  const progressRead = reads.missionProgress;
+function matchesSitlMissionEvidence(mission, simulation, receipt) {
+  const approval = state.sitlApproval;
+  if (!mission) return true;
+  if (!Object.hasOwn(mission, "simulationRunId")) return !approval;
+  return matchingSitlSimulation(simulation, mission.simulationRunId, mission.sceneId, mission.mapVersion)
+    && (!approval || (approval.planId === mission.id && approval.runId === mission.runId))
+    && receipt?.execution_scope === "sitl" && receipt.simulation_run_id === mission.simulationRunId
+    && receipt.run_id === mission.runId && receipt.plan?.plan_id === mission.id
+    && receipt.plan.scene_id === mission.sceneId && receipt.plan.map_version === mission.mapVersion
+    && receipt.result === mission.status
+    && (!mission.waypointArrivals || mission.waypointArrivals.every(arrival =>
+      Array.isArray(receipt.plan.steps) && receipt.plan.steps.some(step =>
+        step?.action_type === "goto" && step.waypoint_role === "arrival" && step.step_id === arrival.step_id
+        && step.node_id === arrival.node_id && step.waypoint_id === arrival.waypoint_id
+      )
+    ));
+}
+
+function matchingSitlSimulation(simulation, simulationRunId, sceneId, mapVersion) {
+  return !!simulationRunId && simulation?.evidence_fresh === true
+    && simulation.scene_id === sceneId && simulation.map_version === mapVersion
+    && Array.isArray(simulation.evidence) && simulation.evidence.some(evidence => evidence?.run_id === simulationRunId);
+}
+
+function isObsoleteMissionReport(progress, last) {
+  if (state.retiredMissionRuns.has(progress.runId)) return true;
+  if (!last) return false;
+  // Legacy progress reports predate the SITL receipt contract.
+  if (!Object.hasOwn(progress, "simulationRunId") && !Object.hasOwn(last, "simulationRunId")) {
+    return Date.parse(progress.timestamp) < Date.parse(last.timestamp);
+  }
+  if (progress.id !== last.id) return progress.runId === last.runId;
+  if (progress.runId !== last.runId || progress.sceneId !== last.sceneId || progress.mapVersion !== last.mapVersion
+    || progress.simulationRunId !== last.simulationRunId || (last.status !== "running" && progress.status === "running")) return true;
+  return Date.parse(progress.timestamp) < Date.parse(last.timestamp);
+}
+
+function updateLiveMissionProgress(progressRead, simulationRead, receiptRead) {
   const payload = progressRead?.status === "fulfilled" ? progressRead.value : undefined;
   const progress = dashboard.runtimeMissionProgress(payload);
+  const simulation = simulationRead?.status === "fulfilled" ? simulationRead.value : null;
+  const receipt = receiptRead?.status === "fulfilled" ? receiptRead.value : null;
+  const obsolete = progress && isObsoleteMissionReport(progress, state.lastMissionReport);
+  const displayedReceipt = progress?.id === state.mission?.id ? receipt : state.lastMissionReceipt;
+  if (obsolete && matchesSitlMissionEvidence(state.mission, simulation, displayedReceipt)) return;
+  if (progress && (obsolete || !matchesSitlMissionEvidence(progress, simulation, receipt))) {
+    state.mission = null;
+    state.missionStatus = "stale";
+    state.missionTrend = "";
+    return;
+  }
   const previous = state.mission;
   if (progress) {
+    if (state.lastMissionReport && state.lastMissionReport.runId !== progress.runId) {
+      state.retiredMissionRuns.add(state.lastMissionReport.runId);
+    }
     if (previous?.id !== progress.id || previous?.runId !== progress.runId || state.missionStatus !== "live") {
       state.missionTrend = "";
     } else if (previous.completion !== progress.completion) {
       state.missionTrend = dashboard.trend(previous.completion, progress.completion);
     }
     state.missionStatus = "live";
+    state.lastMissionReport = progress;
+    state.lastMissionReceipt = receipt;
   } else {
     state.missionTrend = "";
     if (progressRead?.status === "rejected") {
       state.missionStatus = "error";
     } else if (payload?.contract_version === "1.0" && payload.source === "runtime_plan_executor" && payload.mode === "LIVE"
-      && payload.status === "unavailable"
-      && payload.reason === "no_runtime_plan_execution") {
-      state.missionStatus = "empty";
+      && payload.status === "unavailable" && ["no_runtime_plan_execution", "simulation_run_changed"].includes(payload.reason)) {
+      state.missionStatus = payload.reason === "simulation_run_changed" ? "stale" : "empty";
     } else {
       state.missionStatus = payload === undefined ? "waiting" : "invalid";
     }
   }
   state.mission = progress;
+}
+
+function updateMissionDashboard(reads) {
+  if (!dashboard) return;
+  state.sitlHealthCurrent = reads.simulationStatus?.status === "fulfilled";
+  updateLiveMissionProgress(reads.missionProgress, reads.simulationStatus, reads.sitlPlanExecution);
+  renderSitlExecutionEvidence();
+  refreshSitlApprovalControls();
   const demo = reads.demoRuntime;
   const demoState = demo?.status === "fulfilled" ? demo.value : null;
   state.demoRuntime = demoState?.enabled === true && demoState.mode === "DEMO"
@@ -1515,8 +1608,9 @@ function loadSemanticSample(file) {
 
 function twinPage() {
   const summary = fleetSummary();
-  const previewControl = fixturePlanPreviewPage()
-    ? `<button class="button" id="fixture-plan-preview-clear" type="button" onclick="clearFixturePlanPreview()"${currentFixturePlanPreview() ? "" : " disabled"}>撤销计划预览</button>`
+  const mode = planPreviewMode();
+  const previewControl = mode
+    ? `<button class="button" id="${mode}-plan-preview-clear" type="button" onclick="clearPlanPreview()"${currentPlanPreview() ? "" : " disabled"}>撤销计划预览</button>`
     : "";
   return `<div class="page twin-page">
     ${pageTitle("三维集群态势", "Cesium · Runtime vehicle snapshot · 多机任务态势", `${previewControl}<a class="button" href="${esc(state.simulationUrl)}" target="_blank" rel="noreferrer">独立打开</a>`)}
@@ -1549,6 +1643,7 @@ function templatePlanButtonLabel() {
 function planningPage() {
   const { objective, inFlight } = state.templatePlan;
   const inputsDisabled = inFlight || state.fixturePlan.executing ? " disabled" : "";
+  const sitlEvidence = missionFixture ? "" : sitlExecutionEvidenceContent();
   return `<div class="page semantic-planning-page">
     ${pageTitle("任务规划", "", '<button class="button" onclick="setPage(\'twin\')">查看三维集群态势</button>')}
     <div class="planning-workspace">
@@ -1567,7 +1662,8 @@ function planningPage() {
         ${panel("可校验计划候选", missionFixture ? `
           <div id="mission-fixture-candidate" aria-live="polite">${fixtureCandidateContent()}</div>
           <div id="mission-fixture-progress" aria-live="polite">${fixtureProgressContent()}</div>`
-          : '<p class="small">等待算法提供校验过的载具分工、航点和场景版本。收到后才可进入人工确认与执行。</p>')}
+          : `<div id="sitl-plan-preview">${sitlPlanPreviewContent()}</div>`)}
+        ${missionFixture ? "" : `<div id="sitl-execution-evidence" aria-live="polite"${sitlEvidence ? "" : " hidden"}>${sitlEvidence}</div>`}
       </div>
     </div>
     <div class="planning-algorithm">${semanticLivePanel()}${semanticPreviewPanel()}</div>
@@ -1768,6 +1864,8 @@ function setTemplatePlanObjective(value) {
   const draft = state.templatePlan;
   if (draft.inFlight || state.fixturePlan.executing || draft.objective === value) return;
   draft.objective = value;
+  setSitlPreviewDraft();
+  renderSitlPlanPreview();
   setFixturePlanDraft();
   renderFixtureCandidate();
   const input = document.getElementById("template-plan-objective");
@@ -1781,6 +1879,289 @@ function setTemplatePlanObjective(value) {
 
 function useTemplatePlanExample() {
   setTemplatePlanObjective("巡检东北视觉标记");
+}
+
+function readSitlPreview(reply) {
+  if (reply?.contract_version !== "1.0" || reply.execution_authorized !== false) return null;
+  if (reply.result === "blocked" && !reply.plan) return { blocked: true };
+  if (reply.result !== "ready" || reply.plan_source !== "algorithm") return null;
+  const { candidate, plan, simulation_run_id } = reply;
+  const isId = (value) => typeof value === "string" && value.trim().length > 0;
+  if (![plan?.plan_id, plan?.scene_id, plan?.map_version, simulation_run_id, reply.preview_id].every(isId)
+    || !Array.isArray(candidate?.assignments) || !Array.isArray(candidate.execution_order)
+    || candidate.assignments.length !== 3 || candidate.execution_order.length !== candidate.assignments.length
+    || !Array.isArray(plan.steps) || !plan.steps.length) return null;
+  const byTask = new Map(candidate.assignments.map((item) => [item?.task_id, item]));
+  const assignments = candidate.execution_order.map((taskId) => byTask.get(taskId));
+  if (new Set(candidate.execution_order).size !== assignments.length
+    || assignments.some((item) => !isId(item?.task_id) || !isId(item?.node_id))) return null;
+  const nodes = new Set(assignments.map(({ node_id }) => node_id));
+  if (nodes.size !== assignments.length || plan.steps.some((step) => !isId(step?.step_id)
+    || !isId(step?.action_type) || !nodes.has(step?.node_id))) return null;
+  return { assignments, plan, simulationRunId: simulation_run_id };
+}
+
+const sitlActionLabels = new Map([
+  ["takeoff", "起飞"], ["goto", "飞往航点"], ["hold_position", "保持位置"], ["land", "降落"],
+]);
+
+function loadSitlApproval() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SITL_APPROVAL_STORAGE_KEY) || "null");
+    if (window.SwarmRuntimeApi?.isLocalSitlRuntime?.(saved?.baseUrl)
+      && saved.baseUrl === window.SwarmRuntimeApi.getConfiguredBaseUrl()
+      && [saved.planId, saved.sceneId, saved.mapVersion, saved.simulationRunId, saved.snapshotId]
+        .every(value => typeof value === "string" && value.trim())) return saved;
+  } catch (_error) {
+    // No saved approval is replayed when browser storage is unavailable.
+  }
+  return null;
+}
+
+function saveSitlApproval(approval) {
+  try {
+    localStorage.setItem(SITL_APPROVAL_STORAGE_KEY, approval.terminal ? "" : JSON.stringify(approval));
+  } catch (_error) {
+    // The current tab can still recover the receipt while it remains open.
+  }
+}
+
+function sitlApprovalBlocker(draft) {
+  const plan = draft.result?.plan;
+  const approval = state.sitlApproval;
+  if (missionFixture || plan?.mission_type !== "sitl_three_vehicle_arrival"
+    || draft.reply.preview_id !== plan.plan_id || typeof draft.reply.snapshot_id !== "string" || !draft.reply.snapshot_id) {
+    return "Runtime 尚未提供完整的本次确认凭证。";
+  }
+  if (draft.baseUrl !== state.apiBaseUrl || !window.SwarmRuntimeApi?.isLocalSitlRuntime?.(draft.baseUrl)) {
+    return "人工确认需要生成此预览的本机 SITL Runtime。";
+  }
+  if (approval && !approval.terminal) return "正在核对上一笔人工确认的回执。";
+  if (approval?.planId === plan.plan_id) return "此凭证已提交。重新规划后可确认另一项任务。";
+  if (!(Date.now() < draft.approvalDeadline)) return "预览已到期或缺有效期。请重新预览。";
+  if (!state.sitlHealthCurrent || state.apiStatus !== "live"
+    || !matchingSitlSimulation(state.simulationStatus, draft.result.simulationRunId, plan.scene_id, plan.map_version)) {
+    return "等待与本计划一致的新鲜仿真证据。";
+  }
+  return "";
+}
+
+function canConfirmSitlPlan(draft) {
+  return !sitlApprovalBlocker(draft) && Boolean(draft.operatorId?.trim());
+}
+
+function refreshSitlApprovalControls() {
+  const confirm = document.getElementById("sitl-plan-confirm");
+  if (!confirm) return;
+  const blocker = sitlApprovalBlocker(state.sitlPreview);
+  confirm.disabled = Boolean(blocker || !state.sitlPreview.operatorId?.trim());
+  const status = document.getElementById("sitl-approval-blocker");
+  if (status) status.textContent = blocker;
+}
+
+function sitlApprovalControls(draft) {
+  if (draft.result?.plan?.mission_type !== "sitl_three_vehicle_arrival") return "";
+  return `<p class="small amber">确认后，Runtime 会复核当前 SITL 运行，再执行上述计划。</p>
+    <div class="field"><label for="sitl-plan-operator">操作员 ID</label>
+      <input id="sitl-plan-operator" data-sitl-plan-operator value="${esc(draft.operatorId || "")}"></div>
+    <button class="button primary" id="sitl-plan-confirm" type="button" onclick="confirmSitlPlan()"${canConfirmSitlPlan(draft) ? "" : " disabled"}>确认开始 SITL</button>
+    <p id="sitl-approval-blocker" class="small">${esc(sitlApprovalBlocker(draft))}</p>`;
+}
+
+function sitlPlanPreviewContent() {
+  const { reply, result, inFlight, slowHint, error } = state.sitlPreview;
+  let detail = "";
+  if (result?.blocked) {
+    detail = `<p class="inline-error">Runtime 拒绝 · ${esc(reply.failure_reason || "原因码未上报")}</p>
+      ${reply.detail == null ? "" : `<pre class="json">${esc(JSON.stringify(reply.detail, null, 2))}</pre>`}`;
+  }
+  if (result?.plan) {
+    const { assignments, plan, simulationRunId } = result;
+    const assignmentRows = assignments.map(({ task_id, node_id, explanation, reason_code }, index) => {
+      const target = plan.steps.find((step) => step.node_id === node_id && step.waypoint_role === "arrival");
+      const position = [target?.params?.north_m, target?.params?.east_m, target?.params?.down_m];
+      return `<tr><td>${index + 1}</td><td>${esc(task_id)}</td><td>${esc(node_id)}</td>
+        <td>${esc(target?.waypoint_id ?? "—")}${position.every(Number.isFinite) ? `<br><small>(${position.join(", ")}) m</small>` : ""}</td>
+        <td class="sitl-assignment-reason">${esc([reason_code, explanation].filter(Boolean).join(" · ") || "—")}</td></tr>`;
+    }).join("");
+    const steps = plan.steps.map(({ step_id, node_id, action_type, params, waypoint_id, waypoint_role }) => {
+      const role = waypoint_role === "arrival" ? "任务到达点" : waypoint_role === "transit" ? "途经点" : "";
+      return `<li><strong>${esc(node_id)} · ${esc(sitlActionLabels.get(action_type) ?? action_type)}</strong>
+        <small>${esc([step_id, role, waypoint_id].filter(Boolean).join(" · "))}</small>
+        ${params && Object.keys(params).length ? `<small>${esc(JSON.stringify(params))}</small>` : ""}</li>`;
+    }).join("");
+    detail = `<p class="small">算法分工 · Runtime 计划预览 · 未授权执行</p>
+      <p class="small">计划 ${esc(plan.plan_id)} · 仿真运行 ${esc(simulationRunId)}<br>场景 ${esc(plan.scene_id)} · 地图 ${esc(plan.map_version)}</p>
+      ${reply.candidate.explanation ? `<p class="small">${esc(reply.candidate.explanation)}</p>` : ""}
+      <div class="planning-table"><table class="table" aria-label="算法三机分工">
+        <thead><tr><th scope="col">任务顺序</th><th scope="col">任务</th><th scope="col">载具</th>
+          <th scope="col">到达点 N / E / D</th><th scope="col">分工依据</th></tr></thead>
+        <tbody>${assignmentRows}</tbody></table></div>
+      <h3>Runtime 有序步骤</h3>
+      <ol class="template-plan-steps" aria-label="Runtime 有序步骤">${steps}</ol>
+      ${sitlApprovalControls(state.sitlPreview)}`;
+  }
+  return `<div class="planning-actions">
+      <button class="button" type="button" onclick="previewSitlPlan()"${inFlight || !state.templatePlan.objective.trim() ? " disabled" : ""}>
+        ${inFlight ? "等待 Runtime…" : "预览三机分工"}
+      </button>
+    </div>
+    <div aria-live="polite">
+      ${inFlight ? `<p class="small">${esc(slowHint || "正在请求三机候选与有序计划。")}</p>` : ""}
+      ${error ? `<p class="inline-error">${esc(error)}</p>` : detail}
+    </div>`;
+}
+
+function renderSitlPlanPreview() {
+  const slot = document.getElementById("sitl-plan-preview");
+  if (slot) slot.innerHTML = sitlPlanPreviewContent();
+  renderSitlExecutionEvidence();
+}
+
+function sitlExecutionEvidenceContent() {
+  const mission = currentMission();
+  const receipt = state.lastMissionReceipt;
+  const planned = state.sitlPreview.result?.plan;
+  if (!mission?.simulationRunId || !receipt || (planned && planned.plan_id !== mission.id)) {
+    const approval = state.sitlApproval;
+    return approval ? panel("SITL 运行回执", `<p class="small">计划 ${esc(approval.planId)}</p>
+      <p class="small">${esc(approval.feedback || "等待 Runtime 返回本次确认的回执。")}</p>`) : "";
+  }
+  const arrivalCount = ["failed", "blocked"].includes(mission.status) ? "本次运行的到达点不计入进度"
+    : mission.waypointsReached == null ? "航点到达证据未通过关联" : `已验证到达 ${mission.waypointsReached} / 3`;
+  const outcomes = Array.isArray(receipt.step_outcomes) ? receipt.step_outcomes.filter(outcome => outcome && typeof outcome === "object") : [];
+  const steps = outcomes.map(({ node_id, step_id, action_type, ok, failure_reason, evidence }) => {
+    const landing = evidence?.sitl_landing;
+    const landed = action_type === "land" && landing?.status === "verified"
+      && landing.landed === true && landing.armed === false && landing.node_id === node_id
+      && landing.simulation_run_id === mission.simulationRunId
+      && landing.scene_id === mission.sceneId && landing.map_version === mission.mapVersion;
+    const outcome = ok === true ? "PASS" : ok === false ? "FAIL" : "未上报";
+    return `<li>${esc([node_id, step_id, outcome, failure_reason, landed ? "落地且解除武装已验证" : ""].filter(Boolean).join(" · "))}</li>`;
+  }).join("");
+  return panel("SITL 运行回执", `<p class="small">${esc(missionPhases.get(mission.status))} · ${esc(arrivalCount)}</p>
+    <p class="small">计划 ${esc(mission.id)}<br>执行 ${esc(mission.runId)}<br>仿真运行 ${esc(mission.simulationRunId)}</p>
+    ${receipt.failure_reason ? `<p class="inline-error">${esc(receipt.failure_reason)}</p>` : ""}
+    ${steps ? `<ul>${steps}</ul>` : '<p class="small">等待逐步回执。</p>'}`);
+}
+
+function renderSitlExecutionEvidence() {
+  const slot = document.getElementById("sitl-execution-evidence");
+  if (!slot) return;
+  const content = sitlExecutionEvidenceContent();
+  slot.hidden = !content;
+  if (slot.innerHTML !== content) slot.innerHTML = content;
+}
+
+function publishSitlPlanPreview(draft, startedAt) {
+  const { plan, simulationRunId } = draft.result;
+  const ttl = draft.reply.approval_expires_in_s;
+  const expiresAt = startedAt + ttl * 1000;
+  const timeLeft = expiresAt - Date.now();
+  if (plan.coordinate_frame !== "scene_ned" || !Number.isFinite(ttl)
+    || !Number.isSafeInteger(expiresAt) || timeLeft <= 0 || timeLeft > 2_147_483_647) return;
+  const waypoints = plan.steps.filter((step) => step.action_type === "goto").map((step) => ({
+    step_id: step.step_id, node_id: step.node_id, waypoint_id: step.waypoint_id, waypoint_role: step.waypoint_role,
+    north_m: step.params?.north_m, east_m: step.params?.east_m, down_m: step.params?.down_m,
+  }));
+  if (!waypoints.length || waypoints.length > 500 || new Set(waypoints.map((waypoint) => waypoint.step_id)).size !== waypoints.length
+    || waypoints.some((point) => typeof point.waypoint_id !== "string" || !point.waypoint_id.trim()
+    || !["arrival", "transit"].includes(point.waypoint_role)
+    || ![point.north_m, point.east_m, point.down_m].every(Number.isFinite))) return;
+  draft.preview = {
+    version: "1.0", source: "runtime_sitl_preview", execution_authorized: draft.reply.execution_authorized,
+    simulation_run_id: simulationRunId, plan_id: plan.plan_id, scene_id: plan.scene_id, map_version: plan.map_version,
+    frame: plan.coordinate_frame, expires_at_ms: expiresAt, waypoints,
+  };
+  draft.approvalDeadline = expiresAt;
+  draft.previewTimer = window.setTimeout(() => {
+    if (state.sitlPreview !== draft) return;
+    clearPlanPreview(draft);
+    renderSitlPlanPreview();
+  }, timeLeft);
+  syncPlanPreview();
+}
+
+async function previewSitlPlan() {
+  const objective = state.templatePlan.objective;
+  if (stageMode || state.page !== "planning" || state.sitlPreview.inFlight || !objective.trim()) return;
+  const draft = { inFlight: true, baseUrl: state.apiBaseUrl };
+  const startedAt = Date.now();
+  setSitlPreviewDraft(draft);
+  renderSitlPlanPreview();
+  let reply;
+  try {
+    reply = await window.SwarmRuntimeApi.sitlPlanPreview(objective, {
+      onSlow(maxWaitMs) {
+        if (state.sitlPreview !== draft) return;
+        draft.slowHint = `Runtime 响应较慢，继续等待（最多 ${maxWaitMs / 1000} 秒）`;
+        renderSitlPlanPreview();
+      },
+    });
+  } catch (error) {
+    reply = error.payload;
+    const message = error.kind === "timeout" ? "Runtime 响应超时"
+      : error.status === 404 ? "Runtime 尚未提供三机计划预览接口" : error.message;
+    draft.error = message;
+  }
+  if (state.sitlPreview !== draft) return;
+  draft.inFlight = false;
+  const result = readSitlPreview(reply);
+  if (result && (!draft.error || result.blocked)) {
+    draft.reply = reply;
+    draft.result = result;
+    draft.error = null;
+    if (result.plan) publishSitlPlanPreview(draft, startedAt);
+  } else {
+    draft.error ||= "三机计划回包不完整或预览授权字段不符合契约。";
+  }
+  renderSitlPlanPreview();
+}
+
+function acceptSitlApprovalReceipt(approval, receipt, direct = false) {
+  if (state.sitlApproval !== approval || approval.terminal || receipt?.execution_scope !== "sitl") return;
+  const { result, plan, run_id, failure_reason } = receipt;
+  const refused = direct && result === "blocked" && !plan && receipt.execution_authorized === false;
+  const matches = plan?.plan_id === approval.planId && plan.scene_id === approval.sceneId && plan.map_version === approval.mapVersion
+    && receipt.simulation_run_id === approval.simulationRunId && receipt.snapshot_id === approval.snapshotId
+    && (approval.runId == null || approval.runId === run_id);
+  if ((!matches && !refused) || !["running", "completed", "failed", "blocked", "declined"].includes(result)
+    || (result === "completed" && (typeof run_id !== "string" || !run_id))) {
+    approval.feedback = "回执身份与本次确认不一致，继续读取原计划。";
+    return;
+  }
+  approval.runId = run_id ?? null;
+  approval.terminal = result !== "running";
+  approval.feedback = [missionPhases.get(result) || "审批已拒绝", failure_reason].filter(Boolean).join(" · ");
+  saveSitlApproval(approval);
+}
+
+async function confirmSitlPlan() {
+  const draft = state.sitlPreview;
+  if (stageMode || state.page !== "planning" || !canConfirmSitlPlan(draft)) return;
+  const { plan, simulationRunId } = draft.result;
+  const approval = {
+    baseUrl: draft.baseUrl, planId: plan.plan_id, sceneId: plan.scene_id, mapVersion: plan.map_version,
+    simulationRunId, snapshotId: draft.reply.snapshot_id, runId: null,
+  };
+  state.sitlApproval = approval;
+  state.mission = null;
+  state.missionStatus = "waiting";
+  state.missionTrend = "";
+  saveSitlApproval(approval);
+  renderSitlPlanPreview();
+  try {
+    const receipt = await window.SwarmRuntimeApi.approveSitlPreview(draft.baseUrl, draft.reply.preview_id, draft.operatorId);
+    acceptSitlApprovalReceipt(approval, receipt, true);
+  } catch (error) {
+    if (!approval.terminal) {
+      const reason = error.payload?.failure_reason || error.payload?.error;
+      approval.feedback = [reason, "提交回执待核对，正在读取原计划状态。"].filter(Boolean).join(" · ");
+      approval.terminal = error.kind === "sitl_approval_invalid" || error.status === 400 || error.status === 403;
+      saveSitlApproval(approval);
+    }
+  }
+  renderSitlPlanPreview();
 }
 
 function fixtureCandidateContent() {
@@ -1875,9 +2256,9 @@ async function validateFixtureCandidate() {
         })),
       };
       draft.previewTimer = window.setTimeout(() => {
-        if (state.fixturePlan === draft) clearFixturePlanPreview();
+        if (state.fixturePlan === draft) clearPlanPreview(draft);
       }, FIXTURE_PLAN_PREVIEW_TTL_MS);
-      syncFixturePlanPreview();
+      syncPlanPreview();
     } else {
       draft.error = candidate?.failure_reason || "缺少已校验的载具、航点或场景版本";
     }
@@ -2152,7 +2533,8 @@ async function checkBackend(options = {}) {
 
 function saveApiBaseUrl(value) {
   if (stageMode) return;
-  if (state.actionRequestsInFlight.size || state.pendingActions.length || state.demoWriteInFlight || state.templatePlan.inFlight || state.fixturePlan.executing) {
+  if (state.actionRequestsInFlight.size || state.pendingActions.length || state.demoWriteInFlight || state.templatePlan.inFlight
+    || state.fixturePlan.executing || (state.sitlApproval && !state.sitlApproval.terminal)) {
     notify("地址未更改", "仍有请求在执行或等待核实，请先确认原 Runtime 的动作状态", "amber");
     render();
     return;
@@ -2163,6 +2545,9 @@ function saveApiBaseUrl(value) {
   state.lastBackendResult = null;
   state.templatePlan.reply = null;
   state.templatePlan.error = null;
+  setSitlPreviewDraft();
+  state.sitlApproval = null;
+  state.sitlHealthCurrent = false;
   setFixturePlanDraft();
   state.backendConnected = false;
   state.actionRecords = [];
@@ -2189,6 +2574,9 @@ function saveApiBaseUrl(value) {
   state.timelineKey = null;
   state.policyFilters = { node: "", decision: "" };
   state.mission = null;
+  state.lastMissionReport = null;
+  state.lastMissionReceipt = null;
+  state.retiredMissionRuns.clear();
   state.missionStatus = "waiting";
   state.missionTrend = "";
   state.links.clear();
@@ -3162,7 +3550,7 @@ function sidebar() {
 
 function setPage(page) {
   if (stageMode) return;
-  if (page !== state.page) fixturePreviewFrame = null;
+  if (page !== state.page) planPreviewFrame = null;
   state.page = page;
   if (page === "twin" && state.renderedPage !== "twin") state.simulationReady = false;
   render();
@@ -3234,6 +3622,10 @@ app.addEventListener("click", (event) => {
 
 app.addEventListener("input", (event) => {
   if (event.target.hasAttribute?.("data-template-plan-objective")) setTemplatePlanObjective(event.target.value);
+  if (event.target.hasAttribute?.("data-sitl-plan-operator")) {
+    state.sitlPreview.operatorId = event.target.value;
+    refreshSitlApprovalControls();
+  }
   if (event.target.hasAttribute?.("data-semantic-live-objective")) setSemanticLiveObjective(event.target.value);
 });
 
@@ -3318,9 +3710,9 @@ window.addEventListener("message", (event) => {
   }
   state.simulationReady = true;
   state.simulationContractError = null;
-  if (fixturePlanPreviewPage()) {
-    fixturePreviewFrame = frame;
-    syncFixturePlanPreview();
+  if (planPreviewMode()) {
+    planPreviewFrame = frame;
+    syncPlanPreview();
   }
   const note = document.querySelector(".simulation-frame-note");
   if (note) note.textContent = builtInDemo ? "DEMO · Cesium 内置场景"
