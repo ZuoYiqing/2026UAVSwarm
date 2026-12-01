@@ -45,7 +45,8 @@ except ImportError:  # pragma: no cover - Linux
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from calibration import capture_readonly_calibrations
+from calibration import capture_readonly_calibrations, preserve_validated_translation
+from ground_reference import from_managed_world
 from harness import RUNTIME_ROOT, load_manifest
 from runtime_evidence import publish
 from sample_calibration import resolve_manifest_path
@@ -222,6 +223,7 @@ def refresh_once(
     *,
     state_path: Path | None = None,
     expected_run: str | None = None,
+    preserved: dict[str, tuple[dict[str, Any], bool]] | None = None,
 ) -> tuple[bool, str]:
     """Capture and publish one round of calibration evidence.
 
@@ -238,9 +240,18 @@ def refresh_once(
     discards the round instead of posting it.
     """
     try:
-        calibrations = capture_readonly_calibrations(
-            load_manifest(config), duration_s=duration_s
-        )
+        manifest = load_manifest(config)
+        if preserved is None:
+            calibrations = capture_readonly_calibrations(manifest, duration_s=duration_s)
+        else:
+            if state_path is None or expected_run is None or not should_continue(state_path, expected_run):
+                return False, "run changed before fixed translation capture"
+            ground = from_managed_world(manifest, json.loads(state_path.read_bytes()))
+            calibrations = capture_readonly_calibrations(manifest, duration_s=duration_s, interpolate=True)
+            if not should_continue(state_path, expected_run):
+                return False, "run changed during capture; discarded before publish"
+            if from_managed_world(manifest, json.loads(state_path.read_bytes())) != ground:
+                return False, "world changed during fixed translation capture"
     except Exception as exc:  # noqa: BLE001 - reported, not swallowed
         return False, f"capture failed: {type(exc).__name__}:{exc}"
     if expected_run is not None and state_path is not None:
@@ -259,10 +270,11 @@ def refresh_once(
     #
     # 任一不符立即停止，并**把这一轮判为失败** —— 部分发布不是成功。
     published: list[dict[str, Any]] = []
+    unverified: list[str] = []
     for index, row in enumerate(calibrations, start=1):
         if expected_run is not None:
             row_run = (row.get("context") or {}).get("run_id")
-            if row_run is not None and str(row_run) != str(expected_run):
+            if (row_run is not None or preserved is not None) and str(row_run) != str(expected_run):
                 return False, (
                     f"evidence run mismatch at {index}/{len(calibrations)} "
                     f"({row_run} != {expected_run}); stopped after "
@@ -273,8 +285,29 @@ def refresh_once(
                     f"run changed while publishing at {index}/{len(calibrations)}; "
                     f"stopped after {len(published)} published"
                 )
+        if preserved is not None:
+            try:
+                node = row["node_id"]
+                world_hash = ground["world_sha256"]
+                previous, anchored = preserved.get(node, (None, False))
+                if not anchored:
+                    # Establish the anchor only after two consecutive windows agree.
+                    # An unqualified window can be replaced only before first publish.
+                    preserved.pop(node, None)
+                    candidate = preserve_validated_translation(row, None, world_sha256=world_hash)
+                    preserved[node] = candidate, False
+                    if previous is None:
+                        unverified.append(f"{node}: fixed_translation_waiting_for_second_window")
+                        continue
+                row = preserve_validated_translation(row, previous, world_sha256=world_hash)
+            except (KeyError, TypeError, ValueError) as exc:
+                unverified.append(f'{row.get("node_id")}: {exc}')
+                continue
         try:
-            published.append(publish(runtime_base, row, kind="calibration"))
+            response = publish(runtime_base, row, kind="calibration")
+            published.append(response)
+            if preserved is not None and response.get("http_status") == 200:
+                preserved[row["node_id"]] = row, True
         except Exception as exc:  # noqa: BLE001 - reported, not swallowed
             return False, (
                 f"publish failed at {index}/{len(calibrations)}: "
@@ -282,6 +315,8 @@ def refresh_once(
             )
 
     accepted = sum(1 for row in published if row.get("http_status") == 200)
+    if unverified:
+        return False, f"published {accepted}/{len(calibrations)}; " + ", ".join(unverified)
     if accepted != len(published):
         return False, f"published {accepted}/{len(published)}"
     return True, f"published {accepted}/{len(published)}"
@@ -313,6 +348,10 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="只刷新一轮就退出（等价于跑一次 sample_calibration.py）",
     )
+    parser.add_argument(
+        "--preserve-translation", action="store_true",
+        help="Recheck each accepted translation against new poses before renewing it for this run.",
+    )
     parser.add_argument("--state", type=Path, default=STATE_PATH)
     parser.add_argument("--pid-file", type=Path, default=PID_PATH)
     parser.add_argument("--lock-file", type=Path, default=WORKER_LOCK_PATH)
@@ -328,6 +367,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--duration must be in 2..10")
     if args.interval < 0:
         parser.error("--interval must be >= 0")
+    if args.once and args.preserve_translation:
+        parser.error("--preserve-translation requires a continuous managed run")
 
     run_id = state_run_id(args.state)
     if run_id is None and not args.once:
@@ -385,6 +426,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _run(args: argparse.Namespace, config: Path, run_id: str | None) -> int:
+    preserved = {} if args.preserve_translation else None
     try:
         misses = 0
         while True:
@@ -394,6 +436,7 @@ def _run(args: argparse.Namespace, config: Path, run_id: str | None) -> int:
                 args.duration,
                 state_path=args.state,
                 expected_run=run_id,
+                preserved=preserved,
             )
             stamp = time.strftime("%H:%M:%S")
             print(

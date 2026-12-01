@@ -82,6 +82,57 @@ def test_time_pairing_uses_sim_time_not_vehicle_heading_or_wall_delay():
     assert pairs[0]["scene_position"] == {"frame": "scene_ned", "x_m": 4, "y_m": 8, "z_m": -3}
 
 
+def test_calibration_pairs_interpolate_a_moving_model_on_the_simulation_clock():
+    poses = [
+        {"header": {"stamp": {"sec": 2, "nsec": nsec}}, "pose": [
+            {"name": "x500_1", "id": 68, "position": position}]}
+        for nsec, position in [(0, {"x": 8, "y": 4, "z": 3}),
+                               (40_000_000, {"x": 8.4, "y": 4.8, "z": 3.2})]
+    ]
+    samples = [{"time_boot_ms": stamp, "x_m": 1, "y_m": 2, "z_m": -3} for stamp in (1980, 2020, 2060)]
+    pair, = cal.pair_samples(poses, samples, "x500_1", interpolate=True)
+    assert pair["sim_time_s"] == 2.02
+    assert pair["scene_position"] == {
+        "frame": "scene_ned", "x_m": pytest.approx(4.4), "y_m": pytest.approx(8.2), "z_m": pytest.approx(-3.1)
+    }
+    assert [item["sim_time_s"] for item in pair["gazebo_pose_bracket"]] == [2.0, 2.04]
+    poses[-1]["pose"][0]["id"] = 69
+    with pytest.raises(ValueError, match="model_respawned"):
+        cal.pair_samples(poses, samples, "x500_1", interpolate=True)
+
+
+def test_fixed_translation_only_renews_after_new_pairs_reconfirm_the_anchor(monkeypatch):
+    timestamps = iter(["2026-12-01T00:00:00+00:00", "2026-12-01T00:00:45+00:00"])
+    monkeypatch.setattr(cal.harness, "utc_now", lambda: next(timestamps))
+    anchor = cal.preserve_validated_translation(_calibration(), None, world_sha256="world")
+    fresh_pairs = _pairs()
+    for pair in fresh_pairs:
+        pair["sim_time_s"] += 35
+        pair["scene_position"]["x_m"] += .015
+    observed = _calibration(pairs=fresh_pairs)
+    renewed = cal.preserve_validated_translation(observed, anchor, world_sha256="world")
+
+    assert renewed["translation_scene_ned_m"] == anchor["translation_scene_ned_m"]
+    assert renewed["calibration_version"] != anchor["calibration_version"]
+    assert renewed["source_timestamp"] == observed["source_timestamp"]
+    assert renewed["valid_for_ms"] == anchor["valid_for_ms"] == 60000
+    assert renewed["evidence"]["maximum_residual_m"] == pytest.approx(.015)
+    assert renewed["evidence"]["fixed_translation"]["fitted_translation_scene_ned_m"]["north"] == pytest.approx(1.215)
+    assert renewed["evidence"]["fixed_translation"]["anchor_calibration_version"] == anchor["calibration_version"]
+
+    with pytest.raises(ValueError, match="samples_not_new"):
+        cal.preserve_validated_translation(observed, renewed, world_sha256="world")
+    with pytest.raises(ValueError, match="context_changed"):
+        cal.preserve_validated_translation(observed, anchor, world_sha256="wrong-world")
+    origin_changed = {**observed, "context": {**observed["context"], "model_id": 69}}
+    with pytest.raises(ValueError, match="context_changed"):
+        cal.preserve_validated_translation(origin_changed, anchor, world_sha256="world")
+    drifted = copy.deepcopy(observed)
+    drifted["evidence"]["pairs"][-1]["scene_position"]["x_m"] += .04
+    with pytest.raises(ValueError, match="measurement_error"):
+        cal.preserve_validated_translation(drifted, anchor, world_sha256="world")
+
+
 def test_saved_evidence_cannot_refresh_its_own_timestamp():
     now = datetime(2026, 9, 12, tzinfo=timezone.utc).timestamp()
     evidence = {"contract_version": "1.0", "source_timestamp": "2026-09-12T00:00:00Z", "valid_for_ms": 1000}

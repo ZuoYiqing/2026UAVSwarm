@@ -201,3 +201,45 @@ class TestMainGuards:
     def test_no_live_state_exits_without_looping(self, tmp_path: Path) -> None:
         code = calibration_loop.main(["--state", str(tmp_path / "absent.json")])
         assert code == 2
+
+def test_fixed_translation_needs_two_agreeing_windows_before_first_publish(monkeypatch, tmp_path):
+    state = tmp_path / "state.json"
+    state.write_text('{"run_id": "active-run"}', encoding="utf-8")
+    monkeypatch.setattr(calibration_loop, "load_manifest", lambda _path: {})
+    monkeypatch.setattr(calibration_loop, "from_managed_world", lambda *_args: {"world_sha256": "world"})
+
+    measurements = iter([0.45, 0.12, 0.13, 0.42])
+    monkeypatch.setattr(
+        calibration_loop, "capture_readonly_calibrations",
+        lambda *_args, **_kwargs: [{"node_id": "UAV-01", "context": {"run_id": "active-run"},
+                                    "east": next(measurements)}],
+    )
+
+    def validate(measured, previous, **_kwargs):
+        if previous is None:
+            return measured
+        if abs(measured["east"] - previous["east"]) > 0.04:
+            raise ValueError("fixed_translation_measurement_error")
+        return {**measured, "east": previous["east"]}
+
+    monkeypatch.setattr(calibration_loop, "preserve_validated_translation", validate)
+    sent = []
+
+    def publish(_base, row, **_kwargs):
+        sent.append(row["east"])
+        return {"http_status": 200}
+
+    monkeypatch.setattr(calibration_loop, "publish", publish)
+    preserved = {}
+
+    def refresh():
+        return calibration_loop.refresh_once(tmp_path / "manifest.json", "http://127.0.0.1:8765/api", 3,
+                                             state_path=state, expected_run="active-run", preserved=preserved)
+
+    assert refresh()[0] is False
+    assert refresh()[0] is False
+    assert sent == []
+    assert refresh()[0] is True
+    assert sent == [0.12]
+    assert refresh()[0] is False
+    assert sent == [0.12]
