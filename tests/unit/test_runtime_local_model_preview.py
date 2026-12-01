@@ -337,3 +337,18 @@ def test_invalid_retry_uses_the_remaining_shared_budget(monkeypatch):
     response = routes.plan_mission({"objective": OBJECTIVE}, preview_model=selector)
     assert calls == [(11, 0.0, 18.0), (29, 0.2, 15.0)]
     assert response["intent_source"] == "local_model" and response["execution_authorized"] is False
+
+
+def test_monotonic_rounding_never_extends_configured_budget(monkeypatch):
+    calls = []
+
+    def transport(_, __, *, seed, temperature, timeout_s):
+        calls.append(timeout_s)
+        return '{"t":[2],"r":[],"x":[],"only":false}'
+
+    monkeypatch.setattr(model, "monotonic", lambda: 32768.0)
+    monkeypatch.setattr(model, "_request_candidate", transport)
+    selector = model.LocalPreviewModel(ModelPreviewConfig(timeout_s=0.15))
+    response = routes.plan_mission({"objective": OBJECTIVE}, preview_model=selector)
+    assert calls == [0.15]
+    assert response["intent_source"] == "local_model" and response["execution_authorized"] is False
