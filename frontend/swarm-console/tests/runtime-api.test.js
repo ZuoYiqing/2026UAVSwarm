@@ -40,6 +40,48 @@ function response(payload, status = 200) {
   };
 }
 
+test("SITL mission preview sends only the original objective to Runtime", async () => {
+  let request;
+  const runtime = loadApi(async (url, options) => {
+    request = { url, method: options.method, body: JSON.parse(options.body) };
+    return response({ result: "blocked" });
+  });
+  try {
+    const objective = "三机分区飞抵，悬停后返回并降落。";
+    await runtime.api.sitlPlanPreview(objective);
+    assert.deepEqual(request, {
+      url: "http://127.0.0.1:8765/api/plans/preview", method: "POST", body: { objective },
+    });
+  } finally {
+    runtime.restore();
+  }
+});
+
+test("SITL approval sends only the reviewed ticket and operator from the matching local Runtime", async () => {
+  const sent = [];
+  const runtime = loadApi(async (url, options) => {
+    sent.push({ url, method: options.method, redirect: options.redirect, body: JSON.parse(options.body) });
+    return response({ result: "running" });
+  });
+  try {
+    const local = "http://127.0.0.1:8765/api";
+    const preview = "sitl-preview-0123456789abcdef0123456789abcdef";
+    await assert.rejects(runtime.api.approveSitlPreview(local, preview, " "));
+    runtime.api.setConfiguredBaseUrl("http://not-local.invalid/api");
+    await assert.rejects(runtime.api.approveSitlPreview("http://not-local.invalid/api", preview, "qa"));
+    await assert.rejects(runtime.api.approveSitlPreview(local, preview, "qa"));
+    assert.deepEqual(sent, []);
+    runtime.api.setConfiguredBaseUrl(local);
+    await runtime.api.approveSitlPreview(local, preview, " qa ");
+    assert.deepEqual(sent, [{
+      url: local + "/plans/execute", method: "POST", redirect: "error",
+      body: { preview_id: preview, operator_id: "qa", decision: "approve" },
+    }]);
+  } finally {
+    runtime.restore();
+  }
+});
+
 test("request deadline covers a stalled response body", async () => {
   const runtime = loadApi(async (_url, options) => ({ ok: true, status: 200,
     text: () => new Promise((_resolve, reject) => {
