@@ -671,7 +671,8 @@ python3 simulation/px4_gazebo/scripts/calibration_loop.py \
   --runtime http://127.0.0.1:8765/api --preserve-translation --duration 3 --interval 10
 ```
 
-每机保留本 run 首次经 Runtime 接纳且通过误差检查的平移。新测量需要匹配
+每机首次发布前，连续两批采样必须支持同一个平移。首发被 Runtime 接纳后，
+本 run 内保留该平移。新测量需要匹配
 同一受管理世界、PX4 原点和进程以及 Gazebo 模型。Gazebo 位姿按仿真时间在
 相邻两帧间插值，并记录对应两帧。每组配对反推的平移距固定值应在 0.04 m
 以内。两机分配的误差预算合计 0.08 m，来自低空机间中心距预审留出的 0.10 m。

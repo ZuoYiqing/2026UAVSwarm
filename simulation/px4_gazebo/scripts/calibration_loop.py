@@ -223,7 +223,7 @@ def refresh_once(
     *,
     state_path: Path | None = None,
     expected_run: str | None = None,
-    preserved: dict[str, dict[str, Any]] | None = None,
+    preserved: dict[str, tuple[dict[str, Any], bool]] | None = None,
 ) -> tuple[bool, str]:
     """Capture and publish one round of calibration evidence.
 
@@ -287,9 +287,19 @@ def refresh_once(
                 )
         if preserved is not None:
             try:
-                row = preserve_validated_translation(
-                    row, preserved.get(row["node_id"]), world_sha256=ground["world_sha256"]
-                )
+                node = row["node_id"]
+                world_hash = ground["world_sha256"]
+                previous, anchored = preserved.get(node, (None, False))
+                if not anchored:
+                    # Establish the anchor only after two consecutive windows agree.
+                    # An unqualified window can be replaced only before first publish.
+                    preserved.pop(node, None)
+                    candidate = preserve_validated_translation(row, None, world_sha256=world_hash)
+                    preserved[node] = candidate, False
+                    if previous is None:
+                        unverified.append(f"{node}: fixed_translation_waiting_for_second_window")
+                        continue
+                row = preserve_validated_translation(row, previous, world_sha256=world_hash)
             except (KeyError, TypeError, ValueError) as exc:
                 unverified.append(f'{row.get("node_id")}: {exc}')
                 continue
@@ -297,7 +307,7 @@ def refresh_once(
             response = publish(runtime_base, row, kind="calibration")
             published.append(response)
             if preserved is not None and response.get("http_status") == 200:
-                preserved[row["node_id"]] = row
+                preserved[row["node_id"]] = row, True
         except Exception as exc:  # noqa: BLE001 - reported, not swallowed
             return False, (
                 f"publish failed at {index}/{len(calibrations)}: "
