@@ -1,0 +1,316 @@
+{
+  "kind": "sitl-three-stations-geometry-review-v1",
+  "status": "pending_simulation_review",
+  "execution_authorized": false,
+  "runtime_submission_allowed": false,
+  "objective": "三机分区飞抵，悬停后返回并降落。",
+  "scene_id": "simple_recon_v0_1",
+  "map_version": "simple_recon_v0_1-map-1",
+  "coordinate_frame": "scene_ned",
+  "world_sha256": "3e6530038c11722d580b9a14a119c93bbedf210139a416b2d6e0efbd1bedf583",
+  "scene_sha256_lf": "8bf276d8121c9e54e7aeb038b6f571c9cd7a2d58dae583184a2d592c4edb1a08",
+  "proposal_template": {
+    "schema_version": "0.2",
+    "execution_order": [
+      "T1",
+      "T2",
+      "T3"
+    ],
+    "assignments": [
+      {
+        "task_id": "T1",
+        "node_id": "UAV-01",
+        "reason_code": "DETERMINISTIC_SHORTEST_ELIGIBLE_ASSIGNMENT",
+        "explanation": "圆满返回前不启动下一架。分到 SOUTH-CENTRE；比较通过静态筛选的三机分工后取最短水平往返总长。",
+        "actions": [
+          {
+            "action_type": "TAKEOFF",
+            "altitude_m": 10
+          },
+          {
+            "action_type": "GOTO",
+            "waypoint_id": "arrival-south-centre",
+            "waypoint_role": "arrival"
+          },
+          {
+            "action_type": "HOLD",
+            "hold_s": 5
+          },
+          {
+            "action_type": "GOTO",
+            "waypoint_id": "return-uav-01",
+            "waypoint_role": "transit"
+          },
+          {
+            "action_type": "LAND"
+          }
+        ]
+      },
+      {
+        "task_id": "T2",
+        "node_id": "UAV-02",
+        "reason_code": "DETERMINISTIC_SHORTEST_ELIGIBLE_ASSIGNMENT",
+        "explanation": "圆满返回前不启动下一架。分到 SOUTH-EAST；比较通过静态筛选的三机分工后取最短水平往返总长。",
+        "actions": [
+          {
+            "action_type": "TAKEOFF",
+            "altitude_m": 10
+          },
+          {
+            "action_type": "GOTO",
+            "waypoint_id": "arrival-south-east",
+            "waypoint_role": "arrival"
+          },
+          {
+            "action_type": "HOLD",
+            "hold_s": 5
+          },
+          {
+            "action_type": "GOTO",
+            "waypoint_id": "return-uav-02",
+            "waypoint_role": "transit"
+          },
+          {
+            "action_type": "LAND"
+          }
+        ]
+      },
+      {
+        "task_id": "T3",
+        "node_id": "UAV-03",
+        "reason_code": "DETERMINISTIC_SHORTEST_ELIGIBLE_ASSIGNMENT",
+        "explanation": "圆满返回前不启动下一架。分到 NORTH-WEST；比较通过静态筛选的三机分工后取最短水平往返总长。",
+        "actions": [
+          {
+            "action_type": "TAKEOFF",
+            "altitude_m": 10
+          },
+          {
+            "action_type": "GOTO",
+            "waypoint_id": "arrival-north-west",
+            "waypoint_role": "arrival"
+          },
+          {
+            "action_type": "HOLD",
+            "hold_s": 5
+          },
+          {
+            "action_type": "GOTO",
+            "waypoint_id": "return-uav-03",
+            "waypoint_role": "transit"
+          },
+          {
+            "action_type": "LAND"
+          }
+        ]
+      }
+    ]
+  },
+  "waypoints": [
+    {
+      "waypoint_id": "arrival-south-centre",
+      "position_m": {
+        "north_m": -22,
+        "east_m": 0,
+        "down_m": -10
+      }
+    },
+    {
+      "waypoint_id": "return-uav-01",
+      "position_m": {
+        "north_m": 0,
+        "east_m": 0,
+        "down_m": -10
+      }
+    },
+    {
+      "waypoint_id": "arrival-south-east",
+      "position_m": {
+        "north_m": -22,
+        "east_m": 17,
+        "down_m": -10
+      }
+    },
+    {
+      "waypoint_id": "return-uav-02",
+      "position_m": {
+        "north_m": 0,
+        "east_m": 8,
+        "down_m": -10
+      }
+    },
+    {
+      "waypoint_id": "arrival-north-west",
+      "position_m": {
+        "north_m": 25,
+        "east_m": -17,
+        "down_m": -10
+      }
+    },
+    {
+      "waypoint_id": "return-uav-03",
+      "position_m": {
+        "north_m": 0,
+        "east_m": -8,
+        "down_m": -10
+      }
+    }
+  ],
+  "nominal_routes": [
+    {
+      "task_id": "T1",
+      "node_id": "UAV-01",
+      "sector": "SOUTH-CENTRE",
+      "launch_position_m": {
+        "north_m": 0,
+        "east_m": 0,
+        "down_m": 0
+      },
+      "nominal_polyline": [
+        {
+          "north_m": 0,
+          "east_m": 0,
+          "down_m": 0
+        },
+        {
+          "north_m": 0,
+          "east_m": 0,
+          "down_m": -10
+        },
+        {
+          "north_m": -22,
+          "east_m": 0,
+          "down_m": -10
+        },
+        {
+          "north_m": 0,
+          "east_m": 0,
+          "down_m": -10
+        },
+        {
+          "north_m": 0,
+          "east_m": 0,
+          "down_m": 0
+        }
+      ],
+      "round_trip_horizontal_m": 44,
+      "min_nfz_edge_m": 9.142136,
+      "limiting_nfz_id": "nfz-001",
+      "min_obstacle_edge_m": 12,
+      "limiting_obstacle_id": "building-001",
+      "min_parked_node_distance_m": 8,
+      "limiting_parked_node": "UAV-02",
+      "arrival_nfz_edge_m": 28.526109,
+      "arrival_obstacle_edge_m": 34
+    },
+    {
+      "task_id": "T2",
+      "node_id": "UAV-02",
+      "sector": "SOUTH-EAST",
+      "launch_position_m": {
+        "north_m": 0,
+        "east_m": 8,
+        "down_m": 0
+      },
+      "nominal_polyline": [
+        {
+          "north_m": 0,
+          "east_m": 8,
+          "down_m": 0
+        },
+        {
+          "north_m": 0,
+          "east_m": 8,
+          "down_m": -10
+        },
+        {
+          "north_m": -22,
+          "east_m": 17,
+          "down_m": -10
+        },
+        {
+          "north_m": 0,
+          "east_m": 8,
+          "down_m": -10
+        },
+        {
+          "north_m": 0,
+          "east_m": 8,
+          "down_m": 0
+        }
+      ],
+      "round_trip_horizontal_m": 47.539,
+      "min_nfz_edge_m": 5.198039,
+      "limiting_nfz_id": "nfz-001",
+      "min_obstacle_edge_m": 13,
+      "limiting_obstacle_id": "building-001",
+      "min_parked_node_distance_m": 8,
+      "limiting_parked_node": "UAV-01",
+      "arrival_nfz_edge_m": 27.756679,
+      "arrival_obstacle_edge_m": 36.769553
+    },
+    {
+      "task_id": "T3",
+      "node_id": "UAV-03",
+      "sector": "NORTH-WEST",
+      "launch_position_m": {
+        "north_m": 0,
+        "east_m": -8,
+        "down_m": 0
+      },
+      "nominal_polyline": [
+        {
+          "north_m": 0,
+          "east_m": -8,
+          "down_m": 0
+        },
+        {
+          "north_m": 0,
+          "east_m": -8,
+          "down_m": -10
+        },
+        {
+          "north_m": 25,
+          "east_m": -17,
+          "down_m": -10
+        },
+        {
+          "north_m": 0,
+          "east_m": -8,
+          "down_m": -10
+        },
+        {
+          "north_m": 0,
+          "east_m": -8,
+          "down_m": 0
+        }
+      ],
+      "round_trip_horizontal_m": 53.141,
+      "min_nfz_edge_m": 15.323168,
+      "limiting_nfz_id": "nfz-001",
+      "min_obstacle_edge_m": 8.769071,
+      "limiting_obstacle_id": "building-001",
+      "min_parked_node_distance_m": 8,
+      "limiting_parked_node": "UAV-01",
+      "arrival_nfz_edge_m": 25.88689,
+      "arrival_obstacle_edge_m": 15.652476
+    }
+  ],
+  "screen": {
+    "nominal_centerline_clearance_m": 5,
+    "arrival_clearance_m": 10,
+    "parked_separation_reference_m": 7,
+    "tested_assignments": 6,
+    "feasible_assignments": 1,
+    "total_round_trip_horizontal_m": 144.681,
+    "actual_tracking_error_measured": false,
+    "airframe_occupied_volume_measured": false
+  },
+  "limitations": [
+    "Only the pinned SITL scene and three unrotated reference tracks are supported.",
+    "Uses static horizontal footprint distances along each continuous nominal path; vertical legs share the pad XY.",
+    "Preflight depends on same-run calibrated starts, parked and disarmed other nodes, and reviewed landing evidence.",
+    "No measured airframe volume/tracking envelope, no claim of actual separation or landing, no execution permission."
+  ],
+  "candidate_id": "algo-sitl-three-47c7a87d30868eaf4d25"
+}
