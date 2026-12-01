@@ -277,6 +277,20 @@ def test_integrated_health_reads_world_before_live_evidence(tmp_path, monkeypatc
     assert result["evidence"]["ground_reference_status"] == "available"
 
 
+@pytest.mark.parametrize(("age_ms", "ready"), [(15000, True), (15001, False)])
+def test_integrated_health_clock_evidence_expires(tmp_path, monkeypatch, age_ms, ready):
+    manifest = harness.load_manifest(MANIFEST_PATH)
+    result = _collect(
+        tmp_path, monkeypatch, mode="integrated", runtime_telemetry=_runtime_telemetry(manifest),
+        overrides={"clock_probe": lambda *_a, **_kw: {
+            "clock_advancing": True, "source_timestamp": _stamp(NOW_S - age_ms / 1000)
+        }},
+    )
+    assert result["ready"] is ready
+    assert result["evidence"]["evidence_fresh"] is ready
+    assert ("ground_reference" in result["runtime_evidence"]) is ready
+
+
 @pytest.mark.parametrize(("position_age", "ready"), [(1.5, True), (1.501, False)])
 def test_integrated_health_keeps_position_age_boundary(tmp_path, monkeypatch, position_age, ready):
     manifest = harness.load_manifest(MANIFEST_PATH)
@@ -329,7 +343,7 @@ def test_integrated_health_publishes_only_known_ground_collision_geometry(
     assert payload["runtime_evidence"]["world_sha256"] == expected["world_sha256"]
     assert payload["evidence"]["ground_reference_status"] == "available"
     assert "valid_for_ms" not in expected
-    assert payload["runtime_evidence"]["valid_for_ms"] == 5000
+    assert payload["runtime_evidence"]["valid_for_ms"] == payload["valid_for_ms"] == 15000
 
 
 @pytest.mark.parametrize("startup_hash", [None, "0" * 64])

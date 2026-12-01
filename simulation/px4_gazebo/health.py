@@ -23,6 +23,11 @@ except ImportError:  # Direct script execution adds this directory to sys.path.
 DEFAULT_STABILITY_WINDOW_S = 10.0
 HEARTBEAT_MAX_AGE_S = 2.5
 TELEMETRY_MAX_AGE_S = 1.5
+
+# Renew every 6 s. Allow for a slow probe and publication jitter while
+# preserving the Gazebo sample time and the per-vehicle freshness checks.
+INTEGRATED_EVIDENCE_TTL_MS = 15_000
+STANDALONE_EVIDENCE_TTL_MS = 5_000
 HEALTH_MODES = {"standalone", "integrated"}
 
 
@@ -340,7 +345,7 @@ def collect_health(
     stability_window_s: float = DEFAULT_STABILITY_WINDOW_S,
     mode: str = "standalone",
     runtime_telemetry: dict[str, Any] | None = None,
-    runtime_telemetry_provider: Callable[[], dict[str, Any]] | None = None,
+    runtime_telemetry_provider: Callable[[], dict[str, Any] | None] | None = None,
     mavlink_probe: Callable[[str, float, float], dict[str, Any]] = probe_mavlink_stream,
     clock_probe: Callable[..., dict[str, Any]] = probe_gazebo_clock,
     model_probe: Callable[[], set[str]] | None = None,
@@ -529,10 +534,11 @@ def collect_health(
     simulator_ready = bool(world_correct and expected_models.issubset(models) and clock_advancing
                            and server["process_identity_valid"]
                            and all(row["process_identity_valid"] for row in rows))
+    valid_for_ms = INTEGRATED_EVIDENCE_TTL_MS if mode == "integrated" else STANDALONE_EVIDENCE_TTL_MS
     runtime_evidence = {
         "contract_version": "1.0", "scene_id": manifest["scene_id"],
         "map_version": manifest.get("map_version", f"{manifest['scene_id']}-map-1"),
-        "source_timestamp": source_timestamp, "valid_for_ms": 5000,
+        "source_timestamp": source_timestamp, "valid_for_ms": valid_for_ms,
         "clock_advancing": clock_advancing,
         "world": {"name": expected_world, "status": "ready" if world_correct and server["process_identity_valid"] else "not_ready"},
         "models": [{"node_id": row["node_id"], "name": row["evidence"]["gazebo_model_name"],
@@ -565,7 +571,7 @@ def collect_health(
         "simulation_status": "ready" if simulator_ready else "not_ready",
         "system_status": "ready" if ready else "unknown" if telemetry_unknown else "not_ready",
         "source_timestamp": source_timestamp,
-        "valid_for_ms": 5000,
+        "valid_for_ms": valid_for_ms,
         "runtime_evidence": runtime_evidence,
         "world_sha256": runtime_evidence.get("world_sha256"),
         "server_running": world_correct,

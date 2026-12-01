@@ -8,6 +8,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # 调用方会卡住。
 python3 "${SCRIPT_DIR}/../harness.py" start "$@"
 
+if [ "${UAV_SIM_NO_AUTOHEALTH:-}" != "1" ]; then
+  HEALTH_LOG="${UAV_SIM_HEALTH_LOG:-/tmp/uavswarm-health-loop.log}"
+  setsid nohup python3 "${SCRIPT_DIR}/health_loop.py" \
+    --runtime "${UAV_SIM_HEALTH_RUNTIME:-http://127.0.0.1:8765/api}" >>"${HEALTH_LOG}" 2>&1 &
+  echo "start_three_uav: health loop detached; log ${HEALTH_LOG}"
+fi
+
 if [ "${UAV_SIM_NO_AUTOCALIB:-}" = "1" ]; then
   echo "start_three_uav: UAV_SIM_NO_AUTOCALIB=1, calibration loop skipped"
   exit 0
