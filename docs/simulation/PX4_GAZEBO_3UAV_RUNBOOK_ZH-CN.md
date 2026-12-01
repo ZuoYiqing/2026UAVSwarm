@@ -681,6 +681,9 @@ python -m pytest tests/integration/test_three_uav_patrol_real.py \
 
 ## 三机飞抵联验的固定平移续期
 
+三机飞抵预览所需的固定场景、航点约束、仿真批准、校验导出和双方启动参数见
+[三机分区飞抵的仿真批准 v1](SITL_THREE_STATIONS_APPROVAL_ZH-CN.md)。
+
 新 run 启动后确认三个模型在台、均落地上锁。Runtime 需支持同几何身份的
 采样续期。启动 harness 时指定 `UAV_SIM_NO_AUTOCALIB=1`，由下面的进程
 独占标定发布。初次预览前确认三台均有新鲜的公共坐标。

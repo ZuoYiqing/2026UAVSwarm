@@ -1,0 +1,740 @@
+{
+  "contract_version": "1.0",
+  "status": "geometry_pass",
+  "runtime_approval_status": "pending_runtime_gate_verification",
+  "evidence_id": "sim-sitl-three-47c7a87d30868eaf4d25-geom-v1",
+  "candidate_id": "algo-sitl-three-47c7a87d30868eaf4d25",
+  "candidate_sha256_lf": "b064020ec0304d0849cdb8d28e1d19bd36dcf01c91dff3ad56f27716fad04463",
+  "objective": "三机分区飞抵，悬停后返回并降落。",
+  "execution_authorized": false,
+  "flight_commands_sent": false,
+  "live_validation_performed": false,
+  "simulation_run_id": null,
+  "simulation_baseline_commit": "7aa90fa86306802c7ebbd0e819e473fad3745d61",
+  "scene_id": "simple_recon_v0_1",
+  "map_version": "simple_recon_v0_1-map-1",
+  "coordinate_frame": "scene_ned",
+  "world_sha256": "3e6530038c11722d580b9a14a119c93bbedf210139a416b2d6e0efbd1bedf583",
+  "world_sha256_scheme": "sha256-lf-v1",
+  "world_name": "simple_recon_v0_1",
+  "source_pins": {
+    "scenarios/simple_recon_v0_1/scene.json": {
+      "path": "D:/2026UAVSwarm/scenarios/simple_recon_v0_1/scene.json",
+      "commit": "7aa90fa86306802c7ebbd0e819e473fad3745d61",
+      "sha256_lf": "8bf276d8121c9e54e7aeb038b6f571c9cd7a2d58dae583184a2d592c4edb1a08"
+    },
+    "scenarios/simple_recon_v0_1/worlds/simple_recon_v0_1.sdf": {
+      "path": "D:/2026UAVSwarm/scenarios/simple_recon_v0_1/worlds/simple_recon_v0_1.sdf",
+      "commit": "7aa90fa86306802c7ebbd0e819e473fad3745d61",
+      "sha256_lf": "3e6530038c11722d580b9a14a119c93bbedf210139a416b2d6e0efbd1bedf583"
+    },
+    "docs/simulation/fixtures/ground_reference_simple_recon_v0_1.json": {
+      "path": "D:/2026UAVSwarm/docs/simulation/fixtures/ground_reference_simple_recon_v0_1.json",
+      "commit": "7aa90fa86306802c7ebbd0e819e473fad3745d61",
+      "sha256_lf": "c494a6914c9598826658c2bd58c02434ea96770ca6f71fe3b144eafd30fb6bb7"
+    },
+    "simulation/px4_gazebo/config/three_uav_mono_cam_sitl.json": {
+      "path": "D:/2026UAVSwarm/simulation/px4_gazebo/config/three_uav_mono_cam_sitl.json",
+      "commit": "7aa90fa86306802c7ebbd0e819e473fad3745d61",
+      "sha256_lf": "3346982c7278fdb303b4ac7406f9baac7c31f6d812202f6ab1af65a5977e77d6"
+    },
+    "scenarios/simple_recon_v0_1/missions/three_uav_patrol_v0_1.json": {
+      "path": "D:/2026UAVSwarm/scenarios/simple_recon_v0_1/missions/three_uav_patrol_v0_1.json",
+      "commit": "7aa90fa86306802c7ebbd0e819e473fad3745d61",
+      "sha256_lf": "ab6091017a80c40c0349f163fa8d6b4947f26688f044c8e4e54f59a628ba6aca"
+    },
+    "algorithm_lab/mission_llm_poc/examples/sitl_three_stations_v1/geometry-review.json": {
+      "path": "D:/2026UAVSwarm-worktrees/algorithm-three-uav-candidate/algorithm_lab/mission_llm_poc/examples/sitl_three_stations_v1/geometry-review.json",
+      "commit": "902df449be28266210b10e6f33e9edd74606e3e3",
+      "sha256_lf": "b064020ec0304d0849cdb8d28e1d19bd36dcf01c91dff3ad56f27716fad04463"
+    }
+  },
+  "environment": {
+    "scope": "isolated_sitl_only",
+    "wsl_distribution": "Ubuntu",
+    "px4_commit": "171f0f38cffa95f28d5e159f7aaf7599756f9e0e",
+    "gazebo_sim_version": "8.14.0",
+    "px4_model": "gz_x500_mono_cam",
+    "installed_model_sdf_hashes_sha256": {
+      "x500_base": "e807dca3406f7cd5cb3d545898601c3ec17e0e5242e25cf467a69df1812cf436",
+      "x500": "cb76a4afd439f253a8c516b1fcd3528f80347619cfa46bebb620557054fbf125",
+      "x500_mono_cam": "458d1a09d522ea62bb8027c34c5a3ffd24547ebc17655b0ae7a86b5cc99ebee6",
+      "mono_cam": "405f2f9d973b6b75379a418865ee18b3d27f936322d85e17beced04bdd09ef6e"
+    },
+    "airframe_collision_count": 9,
+    "airframe_discrete_enclosing_radius_m": 0.527883,
+    "airframe_conservative_collision_radius_m": 0.55,
+    "expected_vehicle_identities": {
+      "UAV-01": {
+        "gazebo_model_name": "x500_mono_cam_0",
+        "system_id": 1,
+        "component_id": 1,
+        "command_endpoint": "udpin:127.0.0.1:14540",
+        "px4_mavlink_local_port": 14580
+      },
+      "UAV-02": {
+        "gazebo_model_name": "x500_mono_cam_1",
+        "system_id": 2,
+        "component_id": 1,
+        "command_endpoint": "udpin:127.0.0.1:14541",
+        "px4_mavlink_local_port": 14581
+      },
+      "UAV-03": {
+        "gazebo_model_name": "x500_mono_cam_2",
+        "system_id": 3,
+        "component_id": 1,
+        "command_endpoint": "udpin:127.0.0.1:14542",
+        "px4_mavlink_local_port": 14582
+      }
+    }
+  },
+  "geometry": {
+    "ground_reference": {
+      "contract_version": "1.0",
+      "scene_id": "simple_recon_v0_1",
+      "map_version": "simple_recon_v0_1-map-1",
+      "world_sha256": "3e6530038c11722d580b9a14a119c93bbedf210139a416b2d6e0efbd1bedf583",
+      "world_sha256_scheme": "sha256-lf-v1",
+      "frame": "scene_ned",
+      "kind": "horizontal_plane",
+      "ground_down_m": 0.0,
+      "source": "world_collision_geometry",
+      "surface_id": "ground_plane",
+      "xy_bounds_m": {
+        "north_min_m": -1000.0,
+        "north_max_m": 1000.0,
+        "east_min_m": -1000.0,
+        "east_max_m": 1000.0
+      }
+    },
+    "landing_pads_are_visual": true,
+    "box_collision_count": 13,
+    "box_collision_extents_scene_ned": [
+      {
+        "model": "building-001",
+        "link": "link",
+        "bounds_m": {
+          "north_m": [
+            12.0,
+            18.0
+          ],
+          "east_m": [
+            -3.0,
+            3.0
+          ],
+          "down_m": [
+            -10.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "model": "city-block-4-3",
+        "link": "link-block-4-3-0-0",
+        "bounds_m": {
+          "north_m": [
+            243.5425,
+            292.4575
+          ],
+          "east_m": [
+            -233.56,
+            -165.94
+          ],
+          "down_m": [
+            -20.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "model": "city-block-4-3",
+        "link": "link-block-4-3-0-1",
+        "bounds_m": {
+          "north_m": [
+            329.633,
+            370.367
+          ],
+          "east_m": [
+            -239.7355,
+            -159.7645
+          ],
+          "down_m": [
+            -19.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "model": "city-block-4-3",
+        "link": "link-block-4-3-0-2",
+        "bounds_m": {
+          "north_m": [
+            408.669,
+            455.331
+          ],
+          "east_m": [
+            -231.156,
+            -168.344
+          ],
+          "down_m": [
+            -38.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "model": "city-block-4-3",
+        "link": "link-block-4-3-1-0",
+        "bounds_m": {
+          "north_m": [
+            242.632,
+            293.368
+          ],
+          "east_m": [
+            -108.3255,
+            -38.1745
+          ],
+          "down_m": [
+            -23.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "model": "city-block-4-3",
+        "link": "link-block-4-3-1-1",
+        "bounds_m": {
+          "north_m": [
+            329.4485,
+            370.5515
+          ],
+          "east_m": [
+            -103.7115,
+            -42.7885
+          ],
+          "down_m": [
+            -41.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "model": "city-block-4-3",
+        "link": "link-block-4-3-1-2",
+        "bounds_m": {
+          "north_m": [
+            413.053,
+            450.947
+          ],
+          "east_m": [
+            -105.4865,
+            -41.0135
+          ],
+          "down_m": [
+            -36.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "model": "city-block-4-3",
+        "link": "link-block-4-3-2-0",
+        "bounds_m": {
+          "north_m": [
+            248.69,
+            287.31
+          ],
+          "east_m": [
+            13.069499999999998,
+            93.4305
+          ],
+          "down_m": [
+            -32.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "model": "city-block-4-3",
+        "link": "link-block-4-3-2-1",
+        "bounds_m": {
+          "north_m": [
+            324.817,
+            375.183
+          ],
+          "east_m": [
+            16.823,
+            89.67699999999999
+          ],
+          "down_m": [
+            -52.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "model": "city-block-4-3",
+        "link": "link-block-4-3-2-2",
+        "bounds_m": {
+          "north_m": [
+            407.3275,
+            456.6725
+          ],
+          "east_m": [
+            15.362499999999997,
+            91.1375
+          ],
+          "down_m": [
+            -36.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "model": "city-block-4-3",
+        "link": "link-block-4-3-3-0",
+        "bounds_m": {
+          "north_m": [
+            247.236,
+            288.764
+          ],
+          "east_m": [
+            145.54149999999998,
+            213.95850000000002
+          ],
+          "down_m": [
+            -22.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "model": "city-block-4-3",
+        "link": "link-block-4-3-3-1",
+        "bounds_m": {
+          "north_m": [
+            330.112,
+            369.888
+          ],
+          "east_m": [
+            138.043,
+            221.457
+          ],
+          "down_m": [
+            -24.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "model": "city-block-4-3",
+        "link": "link-block-4-3-3-2",
+        "bounds_m": {
+          "north_m": [
+            407.494,
+            456.506
+          ],
+          "east_m": [
+            140.133,
+            219.367
+          ],
+          "down_m": [
+            -52.0,
+            0.0
+          ]
+        }
+      }
+    ],
+    "nfz": {
+      "zone_id": "nfz-001",
+      "center_m": {
+        "north_m": 10,
+        "east_m": 10,
+        "down_m": 0
+      },
+      "radius_m": 5,
+      "down_interval_m": [
+        -20,
+        0
+      ],
+      "gazebo_collision": false,
+      "hard_policy_constraint": true
+    },
+    "local_review_bounds_m": {
+      "north_m": [
+        -45,
+        50
+      ],
+      "east_m": [
+        -25,
+        25
+      ]
+    },
+    "coverage_is_geofence": false,
+    "method": "Analytic whole-segment planar closest approach against the declared cylinder and every SDF box footprint. Spatial point-to-segment distance for parked aircraft. Ground excluded from obstacle distance for intended contact.",
+    "nominal_centerline_screen_m": 5,
+    "arrival_centerline_screen_m": 10,
+    "tracking_error_measured": false
+  },
+  "live_conditions": {
+    "actual_run_identity": "Fresh integrated health with matching world hash, monotonically advancing clock, managed Gazebo/PX4 identities, and exactly the expected three mission models. Match Runtime run_id and calibration epoch; observe Gazebo independently.",
+    "start_and_parked": "Require current usable common positions for all three, landed and disarmed. Every aircraft (including prior sorties) stays within its own ground-center tolerance until its sortie.",
+    "all_parked_3d_tolerance_m": 0.4,
+    "landing_entry_max_horizontal_error_m": 0.5,
+    "takeoff_and_descent_max_horizontal_deviation_m": 0.5,
+    "landing_entry_altitude_agl_m": [
+      8,
+      12
+    ],
+    "landing_surface_id": "ground_plane",
+    "landing_ground_z_tolerance_m": 0.3,
+    "landing_completion_max_3d_error_m": 0.4,
+    "landing_min_fresh_ground_pose_samples": 3,
+    "landing_min_ground_sample_span_s": 0.5,
+    "cruise_max_3d_path_deviation_m": 2.0,
+    "hold_max_3d_error_to_arrival_m": 3.0,
+    "measured_center_separation_min_m": 7.0,
+    "max_pose_wall_time_gap_s": 1.0,
+    "execution_policy": "Human confirmation of this exact Runtime preview; finish each aircraft and verify ground, landed and disarmed before launching the next. Execute only via Runtime. Missed condition invalidates acceptance; do not dispatch the next unsafe action.",
+    "conditional_min_center_separation_m": 7.1,
+    "conditional_min_nfz_body_clearance_m": 2.648039,
+    "conditional_min_obstacle_body_clearance_m": 6.219071
+  },
+  "routes": [
+    {
+      "node_id": "UAV-01",
+      "task_id": "T1",
+      "launch_position_m": {
+        "north_m": 0,
+        "east_m": 0,
+        "down_m": 0
+      },
+      "launch_tolerance_m": 0.4,
+      "steps": [
+        {
+          "action_type": "takeoff",
+          "params": {
+            "altitude_m": 10
+          }
+        },
+        {
+          "action_type": "goto",
+          "params": {
+            "north_m": -22,
+            "east_m": 0,
+            "down_m": -10
+          },
+          "waypoint_id": "arrival-south-centre",
+          "waypoint_role": "arrival"
+        },
+        {
+          "action_type": "hold_position",
+          "params": {
+            "hold_s": 5
+          }
+        },
+        {
+          "action_type": "goto",
+          "params": {
+            "north_m": 0,
+            "east_m": 0,
+            "down_m": -10
+          },
+          "waypoint_id": "return-uav-01",
+          "waypoint_role": "transit"
+        },
+        {
+          "action_type": "land",
+          "params": {}
+        }
+      ]
+    },
+    {
+      "node_id": "UAV-02",
+      "task_id": "T2",
+      "launch_position_m": {
+        "north_m": 0,
+        "east_m": 8,
+        "down_m": 0
+      },
+      "launch_tolerance_m": 0.4,
+      "steps": [
+        {
+          "action_type": "takeoff",
+          "params": {
+            "altitude_m": 10
+          }
+        },
+        {
+          "action_type": "goto",
+          "params": {
+            "north_m": -22,
+            "east_m": 17,
+            "down_m": -10
+          },
+          "waypoint_id": "arrival-south-east",
+          "waypoint_role": "arrival"
+        },
+        {
+          "action_type": "hold_position",
+          "params": {
+            "hold_s": 5
+          }
+        },
+        {
+          "action_type": "goto",
+          "params": {
+            "north_m": 0,
+            "east_m": 8,
+            "down_m": -10
+          },
+          "waypoint_id": "return-uav-02",
+          "waypoint_role": "transit"
+        },
+        {
+          "action_type": "land",
+          "params": {}
+        }
+      ]
+    },
+    {
+      "node_id": "UAV-03",
+      "task_id": "T3",
+      "launch_position_m": {
+        "north_m": 0,
+        "east_m": -8,
+        "down_m": 0
+      },
+      "launch_tolerance_m": 0.4,
+      "steps": [
+        {
+          "action_type": "takeoff",
+          "params": {
+            "altitude_m": 10
+          }
+        },
+        {
+          "action_type": "goto",
+          "params": {
+            "north_m": 25,
+            "east_m": -17,
+            "down_m": -10
+          },
+          "waypoint_id": "arrival-north-west",
+          "waypoint_role": "arrival"
+        },
+        {
+          "action_type": "hold_position",
+          "params": {
+            "hold_s": 5
+          }
+        },
+        {
+          "action_type": "goto",
+          "params": {
+            "north_m": 0,
+            "east_m": -8,
+            "down_m": -10
+          },
+          "waypoint_id": "return-uav-03",
+          "waypoint_role": "transit"
+        },
+        {
+          "action_type": "land",
+          "params": {}
+        }
+      ]
+    }
+  ],
+  "recomputed_route_clearance": [
+    {
+      "task_id": "T1",
+      "node_id": "UAV-01",
+      "arrival_waypoint_id": "arrival-south-centre",
+      "return_waypoint_id": "return-uav-01",
+      "arrival_position_m": {
+        "north_m": -22,
+        "east_m": 0,
+        "down_m": -10
+      },
+      "minimum_nfz_edge_m": 9.142136,
+      "minimum_obstacle_edge_m": 12.0,
+      "minimum_parked_center_m": 8.0,
+      "arrival_nfz_edge_m": 28.526109,
+      "arrival_obstacle_edge_m": 34.0,
+      "hold_center_separation_lower_bound_m": 22.055844,
+      "phases": [
+        {
+          "phase": "climb",
+          "nfz_edge_m": 9.142136,
+          "obstacle_edge_m": 12.0,
+          "nearest_collider": "building-001/link",
+          "nearest_parked_center_m": 8.0,
+          "nearest_parked_node": "UAV-02",
+          "nfz_body_clearance_lower_bound_m": 8.092136,
+          "obstacle_body_clearance_lower_bound_m": 10.95,
+          "center_separation_lower_bound_m": 7.1
+        },
+        {
+          "phase": "outbound",
+          "nfz_edge_m": 9.142136,
+          "obstacle_edge_m": 12.0,
+          "nearest_collider": "building-001/link",
+          "nearest_parked_center_m": 12.806248,
+          "nearest_parked_node": "UAV-02",
+          "nfz_body_clearance_lower_bound_m": 6.592136,
+          "obstacle_body_clearance_lower_bound_m": 9.45,
+          "center_separation_lower_bound_m": 7.6
+        },
+        {
+          "phase": "return",
+          "nfz_edge_m": 9.142136,
+          "obstacle_edge_m": 12.0,
+          "nearest_collider": "building-001/link",
+          "nearest_parked_center_m": 12.806248,
+          "nearest_parked_node": "UAV-02",
+          "nfz_body_clearance_lower_bound_m": 6.592136,
+          "obstacle_body_clearance_lower_bound_m": 9.45,
+          "center_separation_lower_bound_m": 7.6
+        },
+        {
+          "phase": "descent",
+          "nfz_edge_m": 9.142136,
+          "obstacle_edge_m": 12.0,
+          "nearest_collider": "building-001/link",
+          "nearest_parked_center_m": 8.0,
+          "nearest_parked_node": "UAV-02",
+          "nfz_body_clearance_lower_bound_m": 8.092136,
+          "obstacle_body_clearance_lower_bound_m": 10.95,
+          "center_separation_lower_bound_m": 7.1
+        }
+      ]
+    },
+    {
+      "task_id": "T2",
+      "node_id": "UAV-02",
+      "arrival_waypoint_id": "arrival-south-east",
+      "return_waypoint_id": "return-uav-02",
+      "arrival_position_m": {
+        "north_m": -22,
+        "east_m": 17,
+        "down_m": -10
+      },
+      "minimum_nfz_edge_m": 5.198039,
+      "minimum_obstacle_edge_m": 13.0,
+      "minimum_parked_center_m": 8.0,
+      "arrival_nfz_edge_m": 27.756679,
+      "arrival_obstacle_edge_m": 36.769553,
+      "hold_center_separation_lower_bound_m": 26.146573,
+      "phases": [
+        {
+          "phase": "climb",
+          "nfz_edge_m": 5.198039,
+          "obstacle_edge_m": 13.0,
+          "nearest_collider": "building-001/link",
+          "nearest_parked_center_m": 8.0,
+          "nearest_parked_node": "UAV-01",
+          "nfz_body_clearance_lower_bound_m": 4.148039,
+          "obstacle_body_clearance_lower_bound_m": 11.95,
+          "center_separation_lower_bound_m": 7.1
+        },
+        {
+          "phase": "outbound",
+          "nfz_edge_m": 5.198039,
+          "obstacle_edge_m": 13.0,
+          "nearest_collider": "building-001/link",
+          "nearest_parked_center_m": 12.806248,
+          "nearest_parked_node": "UAV-01",
+          "nfz_body_clearance_lower_bound_m": 2.648039,
+          "obstacle_body_clearance_lower_bound_m": 10.45,
+          "center_separation_lower_bound_m": 7.6
+        },
+        {
+          "phase": "return",
+          "nfz_edge_m": 5.198039,
+          "obstacle_edge_m": 13.0,
+          "nearest_collider": "building-001/link",
+          "nearest_parked_center_m": 12.806248,
+          "nearest_parked_node": "UAV-01",
+          "nfz_body_clearance_lower_bound_m": 2.648039,
+          "obstacle_body_clearance_lower_bound_m": 10.45,
+          "center_separation_lower_bound_m": 7.6
+        },
+        {
+          "phase": "descent",
+          "nfz_edge_m": 5.198039,
+          "obstacle_edge_m": 13.0,
+          "nearest_collider": "building-001/link",
+          "nearest_parked_center_m": 8.0,
+          "nearest_parked_node": "UAV-01",
+          "nfz_body_clearance_lower_bound_m": 4.148039,
+          "obstacle_body_clearance_lower_bound_m": 11.95,
+          "center_separation_lower_bound_m": 7.1
+        }
+      ]
+    },
+    {
+      "task_id": "T3",
+      "node_id": "UAV-03",
+      "arrival_waypoint_id": "arrival-north-west",
+      "return_waypoint_id": "return-uav-03",
+      "arrival_position_m": {
+        "north_m": 25,
+        "east_m": -17,
+        "down_m": -10
+      },
+      "minimum_nfz_edge_m": 15.323168,
+      "minimum_obstacle_edge_m": 8.769071,
+      "minimum_parked_center_m": 8.0,
+      "arrival_nfz_edge_m": 25.88689,
+      "arrival_obstacle_edge_m": 15.652476,
+      "hold_center_separation_lower_bound_m": 28.443367,
+      "phases": [
+        {
+          "phase": "climb",
+          "nfz_edge_m": 15.59126,
+          "obstacle_edge_m": 13.0,
+          "nearest_collider": "building-001/link",
+          "nearest_parked_center_m": 8.0,
+          "nearest_parked_node": "UAV-01",
+          "nfz_body_clearance_lower_bound_m": 14.54126,
+          "obstacle_body_clearance_lower_bound_m": 11.95,
+          "center_separation_lower_bound_m": 7.1
+        },
+        {
+          "phase": "outbound",
+          "nfz_edge_m": 15.323168,
+          "obstacle_edge_m": 8.769071,
+          "nearest_collider": "building-001/link",
+          "nearest_parked_center_m": 12.806248,
+          "nearest_parked_node": "UAV-01",
+          "nfz_body_clearance_lower_bound_m": 12.773168,
+          "obstacle_body_clearance_lower_bound_m": 6.219071,
+          "center_separation_lower_bound_m": 7.6
+        },
+        {
+          "phase": "return",
+          "nfz_edge_m": 15.323168,
+          "obstacle_edge_m": 8.769071,
+          "nearest_collider": "building-001/link",
+          "nearest_parked_center_m": 12.806248,
+          "nearest_parked_node": "UAV-01",
+          "nfz_body_clearance_lower_bound_m": 12.773168,
+          "obstacle_body_clearance_lower_bound_m": 6.219071,
+          "center_separation_lower_bound_m": 7.6
+        },
+        {
+          "phase": "descent",
+          "nfz_edge_m": 15.59126,
+          "obstacle_edge_m": 13.0,
+          "nearest_collider": "building-001/link",
+          "nearest_parked_center_m": 8.0,
+          "nearest_parked_node": "UAV-01",
+          "nfz_body_clearance_lower_bound_m": 14.54126,
+          "obstacle_body_clearance_lower_bound_m": 11.95,
+          "center_separation_lower_bound_m": 7.1
+        }
+      ]
+    }
+  ]
+}
