@@ -6,8 +6,12 @@ from datetime import datetime, timezone
 import math
 import os
 from threading import Lock
-from typing import Any
+from typing import Any, Callable
 from uuid import uuid4
+
+from uav_runtime.agent.executor import StepOutcome, plan_step_identity
+from uav_runtime.http.schemas import GotoRequest
+from uav_runtime.http.sitl_proposal import AXES, SitlPlanBlocked, position
 
 
 DISPLAY_GRID_CELL_SIZE_M = 20.0
@@ -54,20 +58,33 @@ class MissionProgress:
 
     def __init__(self, executor: Any, plan: Any, *, scene_id: str, map_version: str,
                  coverage: Any = None,
-                 coverage_reason: str | None = None, coverage_polygon: list | None = None) -> None:
+                 coverage_reason: str | None = None, coverage_polygon: list | None = None,
+                 simulation_run_id: str | None = None, arrival_steps: list[dict] | None = None,
+                 before_step: Callable[[Any], None] | None = None,
+                 after_step: Callable[[Any, StepOutcome], StepOutcome] | None = None) -> None:
         self.executor = executor
         self.mission_id, self.run_id = plan.plan_id, uuid4().hex
         self.scene_id, self.map_version = scene_id, map_version
         self._lock = Lock()
         self._waypoints: dict[str, int] = {}
-        self._reached: dict[str, set[int]] = {}
-        self._counted_steps: set[int] = set()
+        self._reached: dict[str, set[str]] = {}
+        self._waypoint_steps: dict[str, str] = {}
+        self._counted_steps: set[str] = set()
+        self.simulation_run_id = simulation_run_id
+        self._expected_arrivals = ({row["step_id"]: deepcopy(row) for row in arrival_steps}
+                                   if arrival_steps is not None else None)
+        self._verified_arrivals: dict[str, dict] = {}
+        self._used_receipts: set[str] = set()
+        self._before_step = before_step
+        self._after_step = after_step
         for step in plan.steps:
             if step.node_id:
                 self._waypoints.setdefault(step.node_id, 0)
                 self._reached.setdefault(step.node_id, set())
-                if step.action_type.strip().lower() == "goto":
+                if (step.action_type.strip().lower() == "goto"
+                        and (self._expected_arrivals is None or step.step_id in self._expected_arrivals)):
                     self._waypoints[step.node_id] += 1
+                    self._waypoint_steps[step.step_id] = step.node_id
         # Here "active" means assigned to the plan, not armed or airborne.
         self._active = set(self._waypoints)
         self._status = "running"
@@ -82,23 +99,82 @@ class MissionProgress:
         return datetime.now(timezone.utc).isoformat()
 
     def execute_step(self, step: Any) -> Any:
+        if self._before_step is not None:
+            try:
+                self._before_step(step)
+            except SitlPlanBlocked as exc:
+                return StepOutcome(ok=False, node_id=step.node_id, action_type=step.action_type,
+                                   failure_reason=exc.code, evidence=exc.detail)
         outcome = self.executor.execute_step(step)
+        if self._after_step is not None:
+            outcome = self._after_step(step, outcome)
         action, node = outcome.action_type, outcome.node_id
         with self._lock:
             if node in self._waypoints and node == step.node_id:
                 raw = outcome.raw or {}
                 if (outcome.ok and step.action_type.strip().lower() == "goto" and action == "goto"
+                        and self._waypoint_steps.get(step.step_id) == node
                         and raw.get("result") == "pass"
-                        and raw.get("arrival_observed") is True and id(step) not in self._counted_steps):
-                    self._counted_steps.add(id(step))
-                    self._reached[node].add(id(step))
-                    if self._coverage is not None:
-                        self._observe_coverage(node, raw)
+                        and raw.get("arrival_observed") is True and step.step_id not in self._counted_steps):
+                    if self._expected_arrivals is None or self._record_verified_arrival(step, raw):
+                        self._counted_steps.add(step.step_id)
+                        self._reached[node].add(step.step_id)
+                        if self._coverage is not None:
+                            self._observe_coverage(node, raw)
                 if outcome.ok and raw.get("result") == "pass" and action in {"land", "return_home"}:
                     self._active.discard(node)
                     self._degraded |= action == "return_home"
             self._timestamp = self._now()
         return outcome
+
+    def _record_verified_arrival(self, step: Any, raw: dict) -> bool:
+        expected = (self._expected_arrivals or {}).get(step.step_id)
+        if expected is None or step.step_id in self._verified_arrivals:
+            return False
+        node, action_id = step.node_id, raw.get("action_id")
+        request = plan_step_identity(self.mission_id, step.step_id)
+        arrival, calibration = raw.get("completion_evidence"), raw.get("arrival_calibration")
+        if (not isinstance(action_id, str) or not action_id or action_id in self._used_receipts
+                or raw.get("node_id") != node or expected["node_id"] != node
+                or raw.get("lifecycle_status") != "succeeded"
+                or any(raw.get(key) != request[key] for key in ("request_id", "trace_id"))
+                or not isinstance(arrival, dict) or not isinstance(calibration, dict)
+                or calibration.get("simulation_run_id") != self.simulation_run_id
+                or calibration.get("scene_id") != self.scene_id or calibration.get("map_version") != self.map_version):
+            return False
+        sample = arrival.get("position_sample")
+        cursor = arrival.get("start_sequence")
+        if not isinstance(sample, dict) or type(cursor) is not int:
+            return False
+        sequence, epoch, stamp = (sample.get(key) for key in ("sequence", "position_epoch", "sample_timestamp"))
+        if (type(sequence) is not int or sequence <= cursor or type(epoch) is not int
+                or epoch != calibration.get("session_position_epoch") or not isinstance(stamp, str) or not stamp):
+            return False
+        offset = calibration.get("translation_scene_ned_m")
+        directions = ("north", "east", "down")
+        try:
+            if not isinstance(offset, dict):
+                return False
+            local = position({axis: sample.get(direction) for axis, direction in zip(AXES, directions)}, "sample")
+            translation = position({axis: offset.get(direction) for axis, direction in zip(AXES, directions)}, "offset")
+        except SitlPlanBlocked:
+            return False
+        observed = {axis: local[axis] + translation[axis] for axis in AXES}
+        target = expected["params"]
+        error = math.dist(tuple(observed.values()), tuple(target[axis] for axis in AXES))
+        tolerance = GotoRequest.from_json({"node_id": node, **target}).arrival_tolerance_m
+        if not error <= tolerance:
+            return False
+        self._verified_arrivals[step.step_id] = {
+            "status": "verified", "mission_id": self.mission_id, "run_id": self.run_id,
+            "simulation_run_id": self.simulation_run_id, "scene_id": self.scene_id, "map_version": self.map_version,
+            "step_id": step.step_id, "waypoint_id": expected["waypoint_id"], "node_id": node,
+            "frame": "scene_ned", "position_m": observed, "target_position_m": deepcopy(target),
+            "position_error_m": error, "arrival_tolerance_m": tolerance, "position_epoch": epoch,
+            "position_sequence": sequence, "sample_timestamp": stamp, "action_id": action_id, **request,
+        }
+        self._used_receipts.add(action_id)
+        return True
 
     def _observe_coverage(self, node: str, raw: dict[str, Any]) -> None:
         try:
@@ -147,7 +223,8 @@ class MissionProgress:
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             total = sum(self._waypoints.values())
-            reached = sum(map(len, self._reached.values()))
+            eligible = self._expected_arrivals is None or self._status in {"running", "completed"}
+            reached = sum(map(len, self._reached.values())) if eligible else 0
             coverage = self._coverage_report()
             if coverage and self._coverage_polygon is not None:
                 coverage = {**coverage, "polygon": deepcopy(self._coverage_polygon)}
@@ -160,8 +237,12 @@ class MissionProgress:
                 "waypoints_reached": reached, "waypoints_total": total,
                 "vehicles_active": len(self._active), "degraded": self._degraded,
                 "vehicles": [{"node_id": node, "active": node in self._active,
-                              "waypoints_reached": len(self._reached[node]), "waypoints_total": count}
+                              "waypoints_reached": len(self._reached[node]) if eligible else 0,
+                              "waypoints_total": count}
                              for node, count in sorted(self._waypoints.items())],
+                **({"simulation_run_id": self.simulation_run_id,
+                    "waypoint_arrivals": deepcopy(list(self._verified_arrivals.values())) if eligible else []}
+                   if self._expected_arrivals is not None else {}),
                 "coverage": coverage or None, "coverage_reason": self._coverage_reason,
                 "area_total_km2": coverage.get("area_total_km2"),
                 "area_covered_km2": coverage.get("area_covered_km2"),

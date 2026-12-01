@@ -1,0 +1,533 @@
+"""SITL feature through the real HTTP dispatcher and Policy; network forbidden."""
+from __future__ import annotations
+
+from copy import deepcopy
+from datetime import datetime, timezone
+from email.message import Message
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from tests.integration.test_plan_execution_progress_fake import chain
+from tests.unit.test_runtime_ground_completion import GROUND, publish_context
+from uav_runtime.agent.executor import RealActionExecutor, StepOutcome
+from uav_runtime.http import routes, server
+from uav_runtime.http.mission_progress import MissionProgress
+from uav_runtime.http.sitl_mission import SitlMission
+from uav_runtime.http.sitl_proposal import IDENTITY, NODE_IDS, SitlPlanBlocked, compile_proposal
+
+
+def point(north, east, down):
+    return {"north_m": north, "east_m": east, "down_m": down}
+
+
+def candidate(request):
+    current = request["context"]
+    identity = {key: current[key] for key in IDENTITY}
+    # Assignments intentionally differ from explicit execution order.
+    order = ("UAV-02", "UAV-01", "UAV-03")
+    assignments, waypoints = [], []
+    for node in sorted(NODE_IDS):
+        i = int(node[-1])
+        goal, home = f"arrival-{i}", f"home-{i}"
+        start_east = {"UAV-01": 0, "UAV-02": 8, "UAV-03": -8}[node]
+        waypoints.extend([{"waypoint_id": goal, "position_m": point(-2 * i, start_east, -3)},
+                          {"waypoint_id": home, "position_m": point(0, start_east, -3)}])
+        assignments.append({
+            "task_id": f"task-{node}", "node_id": node, "reason_code": "FAKE_ONLY",
+            "actions": [
+                {"action_type": "TAKEOFF", "altitude_m": 3},
+                {"action_type": "GOTO", "waypoint_id": goal, "waypoint_role": "arrival"},
+                {"action_type": "HOLD", "hold_s": 1},
+                {"action_type": "GOTO", "waypoint_id": home, "waypoint_role": "transit"},
+                {"action_type": "LAND"},
+            ],
+        })
+    return {
+        "proposal": {
+            **identity, "schema_version": "0.2", "mission_id": "test-proposal", "status": "proposed",
+            "candidate_id": "test-only-candidate", "execution_authorized": False,
+            "execution_order": [f"task-{node}" for node in order],
+            "assignments": assignments,
+        },
+        "context": {**identity, "waypoints": waypoints},
+    }
+
+
+@pytest.fixture
+def session(chain, monkeypatch, tmp_path):
+    # Use the in-process dispatch path actually used by the feature (rather
+    # than replacing it with the legacy fake HTTP fixture's self-POST).
+    monkeypatch.setattr(routes, "RealActionExecutor", RealActionExecutor)
+    store, registry = chain.store, chain.registry
+    east_by_node = {"UAV-01": 0, "UAV-02": 8, "UAV-03": -8}
+    health = None
+    for node in sorted(NODE_IDS):
+        state = registry.get_vehicle(node).session
+        state.connected = True
+        state.connection = object()
+        state.receive_owner_count = lambda: 1
+        state.heartbeat_thread_alive = lambda: True
+        state.fake_airborne = False
+        state.fake_position = {"x_m": 0, "y_m": 0, "z_down_m": 0}
+        state.fake_sequence = 2
+        state.autonomous_state = lambda owner=state: {"fresh": True, "armed": owner.fake_airborne, "landed_fresh": True,
+                                                      "landed_state": 2 if owner.fake_airborne else 1}
+        state._position_epoch = 0
+        state.local_position_evidence = lambda owner=state: {
+            "sample_timestamp": "fake-rx-stamp", "stale": False, "position_age_ms": 0,
+            "position_sequence": owner.fake_sequence, "position_epoch": 0,
+            "local_position": dict(owner.fake_position),
+        }
+        state.telemetry_health_evidence = lambda system=int(node[-1]): {
+            "heartbeat_fresh": True, "telemetry_fresh": True, "system_id": system, "component_id": 1,
+        }
+        calibration, health = publish_context(store, node_id=node)
+        calibration["translation_scene_ned_m"]["east"] = east_by_node[node]
+        store.update_coordinate_calibration(calibration)
+    health.update(process_identity_valid=True, models=[{"node_id": node, "status": "ready"} for node in NODE_IDS],
+                  ground_reference={**GROUND, "world_sha256_scheme": "sha256-lf-v1"})
+    store.update_simulation_evidence(health)
+    initial_context = {
+        "snapshot_id": "fixture-context", "simulation_run_id": health["run_id"],
+        "safety_evidence_id": "test-only", "scene_id": health["scene_id"], "map_version": health["map_version"],
+        "world_sha256": health["world_sha256"], "coordinate_frame": "scene_ned",
+    }
+    # This is a synthetic manifest, never copied into the repository or used against PX4.
+    expected, _ = compile_proposal(candidate({"context": initial_context}), current=initial_context, plan_id="test")
+    manifest = {
+        "contract_version": "1.0", "status": "approved", "evidence_id": "test-only",
+        "candidate_id": "test-only-candidate", "execution_authorized": False, "world_sha256_scheme": "sha256-lf-v1",
+        "live_conditions": {
+            "all_parked_3d_tolerance_m": 0.4, "landing_entry_max_horizontal_error_m": 0.5,
+            "landing_entry_altitude_agl_m": [2, 4], "landing_surface_id": "ground_plane",
+            "landing_ground_z_tolerance_m": 0.3, "landing_completion_max_3d_error_m": 0.4,
+            "landing_min_fresh_ground_pose_samples": 3, "landing_min_ground_sample_span_s": 0.5,
+            "max_pose_wall_time_gap_s": 1,
+        },
+        **{key: initial_context[key] for key in ("scene_id", "map_version", "coordinate_frame", "world_sha256")},
+        "routes": [
+            {"node_id": node, "task_id": f"task-{node}", "launch_position_m": point(0, east_by_node[node], 0),
+             "launch_tolerance_m": 0.4, "landing_tolerance_m": 0.5,
+             "steps": [{key: step[key] for key in ("action_type", "params", "waypoint_id", "waypoint_role") if key in step}
+                       for step in expected["steps"] if step["node_id"] == node]}
+            for node in ("UAV-02", "UAV-01", "UAV-03")
+        ],
+    }
+    approval = tmp_path / "TEST_ONLY_simulation_approval.json"
+    approval.write_text(json.dumps(manifest), encoding="utf-8")
+    requests, clock = [], [100.0]
+
+    def provider(request):
+        requests.append(deepcopy(request))
+        return candidate(request)
+
+    mission = SitlMission("http://127.0.0.1:1/api/algorithm/sitl-preview", approval, registry=registry, store=store,
+                          provider=provider, clock=lambda: clock[0])
+    monkeypatch.setattr(routes, "SITL_MISSION", mission)
+
+    previous_takeoff = routes.Px4SitlBackend.execute_takeoff_action
+    previous_land = routes.Px4SitlBackend.execute_land_action
+
+    def takeoff(backend, **kwargs):
+        out = previous_takeoff(backend, **kwargs)
+        backend.session.fake_airborne = True
+        backend.session.fake_position["z_down_m"] = -3
+        return out
+
+    def goto(backend, **kwargs):
+        cursor = backend.session.fake_sequence
+        out = chain.goto(backend, **kwargs)
+        sample = out["completion_evidence"]["position_sample"]
+        backend.session.fake_sequence += 5
+        out["completion_evidence"]["start_sequence"] = cursor
+        sample.update(down=kwargs["scene_down_m"], sequence=backend.session.fake_sequence,
+                      sample_timestamp=datetime.now(timezone.utc).isoformat())
+        backend.session.fake_position = {"x_m": sample["north"], "y_m": sample["east"], "z_down_m": sample["down"]}
+        return out
+
+    def hold(backend, **kwargs):
+        chain.capture()
+        backend.session.calls.append("hold")
+        return {"action": "hold_position", "held": True, "result": "pass", "completion_state": "succeeded",
+                "completion_evidence": {"telemetry_state": "fresh", "completion_reached": True}}
+
+    def land(backend, **kwargs):
+        out = previous_land(backend, **kwargs)
+        owner = backend.session
+        owner.fake_airborne = False
+        owner.fake_position["z_down_m"] = 0
+        owner.fake_sequence += 6
+        node = f"UAV-0{owner.config.target_system}"
+        out["completion_evidence"].update(
+            after_sequence=owner.fake_sequence - 6, position_sequence=owner.fake_sequence, position_epoch=0,
+            position_sample_timestamp=datetime.now(timezone.utc).isoformat(), landed_state=1, position_fresh=True,
+            ground_reference=kwargs["ground_reference"], ground_stable_samples=4, ground_stable_ms=510,
+            ground_check={"on_scene_ground": True, "scene_position_ned_m": {"north": 0, "east": east_by_node[node], "down": 0}},
+        )
+        return out
+
+    monkeypatch.setattr(routes.Px4SitlBackend, "execute_takeoff_action", takeoff)
+    monkeypatch.setattr(routes.Px4SitlBackend, "execute_goto_action", goto)
+    monkeypatch.setattr(routes.Px4SitlBackend, "execute_hold_position_action", hold)
+    monkeypatch.setattr(routes.Px4SitlBackend, "execute_land_action", land)
+    return SimpleNamespace(**vars(chain), mission=mission, approval=approval, manifest=manifest, health=health,
+                           initial_context=initial_context, requests=requests, clock=clock, goto_adapter=goto,
+                           land_adapter=land)
+
+
+def preview(**extra):
+    return routes.dispatch("POST", "/api/plans/preview", body={"objective": "三机飞抵悬停后返回", **extra})
+
+
+def execute(view, **overrides):
+    return routes.dispatch("POST", "/api/plans/execute", body={
+        "preview_id": view["preview_id"], "operator_id": "fake-operator", "decision": "approve", **overrides,
+    })
+
+
+def test_same_candidate_preview_confirmation_and_three_verified_arrivals(session, tmp_path):
+    code, view = preview()
+    assert code == 200 and view["result"] == "ready", view
+    assert view["execution_authorized"] is False and view["plan_source"] == "algorithm"
+    assert not session.captures and not session.store.recent_actions(limit=100)
+    assert session.requests[0]["objective"] == "三机飞抵悬停后返回"
+    live = session.requests[0]["context"]
+    assert live["snapshot_id"] == view["snapshot_id"] and live["simulation_run_id"] == view["simulation_run_id"]
+    assert live["fleet"][1]["spatial"]["position_m"] == point(0, 8, 0)
+    steps = view["plan"]["steps"]
+    assert len(steps) == 15
+    assert [step["node_id"] for step in steps[::5]] == ["UAV-02", "UAV-01", "UAV-03"]
+    query = f"plan_id={view['plan']['plan_id']}"
+    assert routes.dispatch("GET", "/api/plans/execution", query=query)[0] == 404
+    original_preview = deepcopy(view)
+    # Changing the response object can't alter the retained server plan.
+    steps[1]["params"]["north_m"] = -9000
+    assert routes.dispatch("POST", "/api/plans/execute", body={
+        "plan": view["plan"], "operator_id": "fake-operator", "decision": "approve",
+    })[1]["failure_reason"] == "sitl_reviewed_preview_required"
+    assert routes.dispatch("POST", "/api/actions/takeoff", body={"node_id": "UAV-02"})[0] == 403
+    assert session.captures == []
+    code, run = execute(view)
+    assert code == 200 and run["result"] == "completed", run
+    assert run["execution_scope"] == "sitl" and run["simulation_run_id"] == view["simulation_run_id"]
+    assert run["plan"]["steps"][1]["params"]["north_m"] == -4
+    assert len(run["step_outcomes"]) == 15
+    assert all(row["evidence"]["sitl_landing"]["landed"] is True
+               and row["evidence"]["sitl_landing"]["armed"] is False
+               for row in run["step_outcomes"] if row["action_type"] == "land")
+    progress = routes.mission_progress()
+    assert progress["run_id"] == run["run_id"] and progress["mission_id"] == run["plan"]["plan_id"]
+    assert progress["waypoints_total"] == progress["waypoints_reached"] == 3
+    proof = progress["waypoint_arrivals"]
+    assert [row["waypoint_id"] for row in proof] == ["arrival-2", "arrival-1", "arrival-3"]
+    assert all(row["run_id"] == run["run_id"] and row["frame"] == "scene_ned" for row in proof)
+    assert len({row["action_id"] for row in proof}) == 3
+    assert all(session.registry.get_vehicle(node).session.calls == ["takeoff", "goto", "hold", "goto", "land"]
+               for node in NODE_IDS)
+    assert routes.dispatch("GET", "/api/plans/execution", query=query) == (200, run)
+    (tmp_path / "producer-example.json").write_text(json.dumps({
+        "scope": "synthetic_fixture_no_network_FAKE_not_flight_evidence",
+        "algorithm_request": session.requests[0], "preview": original_preview,
+        "execution_receipt": run, "mission_progress": progress,
+    }, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    _, replay = execute(view)
+    assert replay["idempotent_replay"] and replay["run_id"] == run["run_id"] and len(session.captures) == 15
+    assert routes.mission_progress() == progress
+    assert routes.dispatch("POST", "/api/plans/execute", body={
+        "preview_id": view["preview_id"], "operator_id": "other-operator", "decision": "approve",
+    })[0] == 409
+
+
+@pytest.mark.parametrize("changed,reason", [
+    ("stale_health", "fresh_simulation_health_required"), ("world", "simulation_approval_scene_mismatch"),
+    ("no_approval", "simulation_approval_unavailable"), ("stale_position", "current_calibrated_position_required"),
+    ("airborne", "fleet_not_ready"), ("wrong_start", "launch_position_outside_approval"),
+])
+def test_preview_refuses_missing_or_mismatched_safety_evidence(session, changed, reason):
+    if changed == "stale_health":
+        session.store.update_simulation_evidence({**session.health, "source_timestamp": "2000-01-01T00:00:00Z"})
+    elif changed == "world":
+        session.approval.write_text(json.dumps({**session.manifest, "world_sha256": "b" * 64}), encoding="utf-8")
+    elif changed == "no_approval":
+        session.mission.safety_file = session.approval.with_name("not-present")
+    else:
+        state = session.registry.get_vehicle("UAV-03").session
+        if changed == "stale_position":
+            state.local_position_evidence = lambda: {"stale": True}
+        elif changed == "airborne":
+            state.autonomous_state = lambda: {"fresh": True, "armed": True}
+        else:
+            evidence = state.local_position_evidence()
+            evidence["local_position"]["x_m"] += 4
+            state.local_position_evidence = lambda: evidence
+    _, view = preview()
+    assert view["result"] == "blocked" and view["failure_reason"] == reason, view
+    assert view["execution_authorized"] is False and view["plan"] is None
+    assert session.requests == session.captures == []
+
+
+@pytest.mark.parametrize("change,reason", [
+    ("no_order", "explicit_execution_order_required"), ("no_altitude", "invalid_proposal_action_fields"),
+    ("no_hold", "invalid_proposal_action_fields"), ("no_return_land", "complete_flight_sequence_required"),
+    ("no_waypoint", "waypoint_not_found"), ("same_position", "three_distinct_arrival_waypoints_required"),
+    ("scene_run", "proposal_identity_mismatch"), ("authority", "proposal_must_be_read_only"),
+    ("camera", "action_endpoint_not_implemented"), ("payload", "action_not_supported"),
+    ("changes_valid_geometry", "plan_not_approved_by_simulation"),
+])
+def test_proposal_changes_fail_closed(session, change, reason):
+    provider = session.mission.provider
+
+    def changed(request):
+        bundle = provider(request)
+        p, c = bundle["proposal"], bundle["context"]
+        actions = p["assignments"][0]["actions"]
+        if change == "no_order":
+            p.pop("execution_order")
+        elif change == "no_altitude":
+            actions[0].pop("altitude_m")
+        elif change == "no_hold":
+            actions[2].pop("hold_s")
+        elif change == "no_return_land":
+            actions.pop()
+        elif change == "no_waypoint":
+            actions[1]["waypoint_id"] = "nonexistent"
+        elif change == "scene_run":
+            p["simulation_run_id"] = "wrong-run"
+        elif change == "authority":
+            p["execution_authorized"] = True
+        elif change in {"camera", "payload"}:
+            actions[2]["action_type"] = "CAMERA_CAPTURE" if change == "camera" else "DROP"
+        elif change == "same_position":
+            c["waypoints"][2]["position_m"] = dict(c["waypoints"][0]["position_m"])
+        else:
+            c["waypoints"][0]["position_m"]["north_m"] += 1
+        return bundle
+
+    session.mission.provider = changed
+    _, view = preview()
+    assert view["result"] == "blocked" and view["failure_reason"] == reason, view
+    assert view["execution_authorized"] is False and view["plan"] is None and session.captures == []
+
+
+@pytest.mark.parametrize("changed,reason", [
+    ("expired", "sitl_preview_expired"), ("new_run", "simulation_run_changed"),
+    ("revoked", "simulation_approval_invalid"), ("different_approval", "simulation_approval_changed"),
+    ("reject", "operator_rejected"), ("busy", "sitl_mission_busy"),
+])
+def test_review_rechecked_before_first_adapter_call(session, changed, reason):
+    _, view = preview()
+    assert view["result"] == "ready"
+    decision = "approve"
+    if changed == "expired":
+        session.clock[0] += view["approval_expires_in_s"]
+    elif changed == "revoked":
+        session.approval.write_text(json.dumps({**session.manifest, "status": "revoked"}), encoding="utf-8")
+    elif changed == "different_approval":
+        session.approval.write_text(json.dumps({**session.manifest, "evidence_id": "other"}), encoding="utf-8")
+    elif changed == "new_run":
+        session.store.update_simulation_evidence({
+            **session.health, "run_id": "run-3", "source_timestamp": datetime.now(timezone.utc).isoformat(),
+        })
+    elif changed == "reject":
+        decision = "reject"
+    else:
+        session.mission.execution_lock.acquire()
+    try:
+        _, result = execute(view, decision=decision)
+    finally:
+        if changed == "busy":
+            session.mission.execution_lock.release()
+    assert result["failure_reason"] == reason and result["step_outcomes"] == [], result
+    assert not session.captures and not session.store.recent_actions(limit=100)
+
+
+def test_failed_and_retired_run_never_contribute_progress(session, monkeypatch, tmp_path):
+    _, view = preview()
+    fail_node = session.registry.get_vehicle("UAV-01").session
+
+    def fail_second(backend, **kwargs):
+        if backend.session is fail_node:
+            return {"action": "goto", "result": "fail", "arrival_observed": False,
+                    "failure_reason": "arrival_timeout"}
+        return session.goto_adapter(backend, **kwargs)
+
+    monkeypatch.setattr(routes.Px4SitlBackend, "execute_goto_action", fail_second)
+    _, result = execute(view)
+    assert result["result"] == "failed", result
+    assert max(row["waypoints_reached"] for row in session.captures) == 1
+    assert result["waypoints_reached"] == 0 and result["waypoint_arrivals"] == []
+    assert session.registry.get_vehicle("UAV-03").session.calls == []
+    failed_progress = routes.mission_progress()
+    session.store.update_simulation_evidence({
+        **session.health, "run_id": "run-3", "source_timestamp": datetime.now(timezone.utc).isoformat(),
+    })
+    assert routes.mission_progress()["reason"] == "simulation_run_changed"
+    assert routes.mission_progress()["waypoints_reached"] is None
+    (tmp_path / "failed-and-retired-example.json").write_text(json.dumps({
+        "scope": "synthetic_fixture_no_network_FAKE_not_flight_evidence", "preview": view,
+        "execution_receipt": result, "failed_progress": failed_progress, "retired_progress": routes.mission_progress(),
+    }, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+
+
+def test_arrival_without_current_rx_sample_cannot_complete_mission(session, monkeypatch):
+    _, view = preview()
+
+    def without_sample(backend, **kwargs):
+        out = session.goto_adapter(backend, **kwargs)
+        if kwargs["scene_north_m"] != 0:
+            out["completion_evidence"].pop("position_sample")
+        return out
+
+    monkeypatch.setattr(routes.Px4SitlBackend, "execute_goto_action", without_sample)
+    _, result = execute(view)
+    assert result["result"] == "failed" and result["failure_reason"] == "mission_arrival_evidence_incomplete"
+    # An evidence projection failure doesn't prevent the approved LAND steps.
+    assert all(row["ok"] for row in result["step_outcomes"])
+    assert len(result["step_outcomes"]) == 15 and result["waypoints_reached"] == 0
+
+
+def test_duplicate_arrival_receipt_from_another_step_never_counts(session, monkeypatch):
+    _, view = preview()
+    prior = routes._post_reviewed_sitl_step
+    receipt_id = None
+
+    def duplicate(url, body, timeout):
+        nonlocal receipt_id
+        status, response = prior(url, body, timeout)
+        if url.endswith("/goto") and body["north_m"] != 0:  # Only outward GOTO.
+            if receipt_id is None:
+                receipt_id = response["action_id"]
+            else:
+                response["action_id"] = receipt_id
+        return status, response
+
+    monkeypatch.setattr(routes, "_post_reviewed_sitl_step", duplicate)
+    _, run = execute(view)
+    assert run["result"] == "failed" and run["failure_reason"] == "mission_arrival_evidence_incomplete", run
+    assert max(row["waypoints_reached"] for row in session.captures) == 1
+    assert all(row["ok"] for row in run["step_outcomes"])
+
+
+def test_passive_progress_deduplicates_reconstructed_step_records():
+    steps = [SimpleNamespace(step_id=f"waypoint-{i}", action_type="goto", node_id=f"UAV-0{i}") for i in range(1, 4)]
+    fake = SimpleNamespace(execute_step=lambda step: StepOutcome(
+        ok=True, node_id=step.node_id, action_type="goto", raw={"result": "pass", "arrival_observed": True},
+    ))
+    progress = MissionProgress(fake, SimpleNamespace(plan_id="fixture", steps=steps), scene_id="scene", map_version="map")
+    progress.execute_step(steps[0])
+    progress.execute_step(deepcopy(steps[0]))
+    progress.execute_step(SimpleNamespace(step_id="foreign-step", action_type="goto", node_id="UAV-02"))
+    assert progress.snapshot()["waypoints_reached"] == 1 and progress.snapshot()["waypoints_total"] == 3
+
+
+def test_previous_aircraft_rechecked_before_any_new_takeoff(session, monkeypatch):
+    _, view = preview()
+    previous = session.mission.recheck
+
+    def drift_after_landing(review, *, launch_node=None):
+        if launch_node == "UAV-01":
+            session.registry.get_vehicle("UAV-02").session.fake_position["x_m"] += 0.41
+        return previous(review, launch_node=launch_node)
+
+    monkeypatch.setattr(session.mission, "recheck", drift_after_landing)
+    _, run = execute(view)
+    assert run["failure_reason"] == "launch_position_outside_approval"
+    assert run["aborted_at_step"] == "UAV-01-01-takeoff"
+    assert session.registry.get_vehicle("UAV-02").session.calls[-1] == "land"
+    assert session.registry.get_vehicle("UAV-01").session.calls == []
+
+
+def test_unconfigured_route_and_untrusted_connection_are_not_demo(session, monkeypatch):
+    with pytest.raises(ValueError, match="loopback|127.0.0.1"):
+        SitlMission("http://192.0.2.1:1000/api/algorithm/sitl-preview", session.approval,
+                    registry=session.registry, store=session.store)
+    session.registry.get_vehicle("UAV-01").config.endpoint = "serial:untrusted"
+    with pytest.raises(SitlPlanBlocked, match="three_local_sitl_nodes_required"):
+        SitlMission("http://127.0.0.1:1/api/algorithm/sitl-preview", session.approval,
+                    registry=session.registry, store=session.store)
+    _, view = preview()
+    monkeypatch.setattr(routes, "SITL_MISSION", None)
+    _, result = preview()
+    assert result["failure_reason"] == "sitl_mission_not_configured"
+    _, result = routes.dispatch("POST", "/api/plans/execute", body={
+        "plan": view["plan"], "operator_id": "fake-operator", "decision": "approve",
+    })
+    assert result["failure_reason"] == "sitl_reviewed_preview_required" and session.captures == []
+
+
+@pytest.mark.parametrize("failure,reason", [
+    ("drift", "landing_entry_outside_approval"),
+    ("height", "landing_entry_outside_approval"),
+    ("old_return", "verified_return_sample_required"),
+    ("peer_drift", "launch_position_outside_approval"),
+])
+def test_landing_entry_uses_tighter_approved_evidence(session, monkeypatch, failure, reason):
+    _, view = preview()
+
+    def alter_final_goto(backend, **kwargs):
+        result = session.goto_adapter(backend, **kwargs)
+        if kwargs["scene_north_m"] == 0:
+            if failure == "drift":
+                backend.session.fake_position["x_m"] += 0.7  # Within generic GOTO tolerance, not descent column.
+            elif failure == "height":
+                backend.session.fake_position["z_down_m"] = -1
+            elif failure == "old_return":
+                backend.session.fake_sequence -= 1
+            else:
+                session.registry.get_vehicle("UAV-01").session.fake_position["x_m"] += 0.41
+        return result
+
+    monkeypatch.setattr(routes.Px4SitlBackend, "execute_goto_action", alter_final_goto)
+    _, run = execute(view)
+    assert run["result"] == "failed" and run["failure_reason"] == reason, run
+    assert session.registry.get_vehicle("UAV-02").session.calls == ["takeoff", "goto", "hold", "goto"]
+    assert session.registry.get_vehicle("UAV-01").session.calls == []
+    assert run["waypoints_reached"] == 0
+
+
+@pytest.mark.parametrize("failure", ["off_pad", "not_disarmed", "short_window", "old_sample"])
+def test_off_pad_or_unverified_landing_stops_the_next_sortie(session, monkeypatch, failure):
+    _, view = preview()
+
+    def bad_landing(backend, **kwargs):
+        result = session.land_adapter(backend, **kwargs)
+        evidence = result["completion_evidence"]
+        if failure == "off_pad":
+            evidence["ground_check"]["scene_position_ned_m"]["north"] = 0.41
+        elif failure == "not_disarmed":
+            evidence["armed"] = True
+        elif failure == "short_window":
+            evidence["ground_stable_ms"] = 499
+        else:
+            evidence["position_sequence"] = evidence["after_sequence"]
+        return result
+
+    monkeypatch.setattr(routes.Px4SitlBackend, "execute_land_action", bad_landing)
+    _, run = execute(view)
+    assert run["result"] == "failed" and run["failure_reason"] == "landing_pad_completion_unverified", run
+    assert session.registry.get_vehicle("UAV-02").session.calls[-1] == "land"
+    assert session.registry.get_vehicle("UAV-01").session.calls == []
+
+
+@pytest.mark.parametrize("host,origin,content_type,code", [
+    ("localhost:8765", "http://localhost:5179", "application/json", 403),
+    ("bogus.invalid:8765", "http://localhost:5178", "application/json", 403),
+    ("localhost:8765", "http://localhost:5178", "text/plain", 415),
+    ("localhost:8765", "http://localhost:5178", "application/json", 200),
+])
+def test_sitl_http_guard_requires_local_console_and_json(host, origin, content_type, code):
+    handler = object.__new__(server.RuntimeHttpBridgeHandler)
+    handler.path, handler.command = "/api/plans/preview", "POST"
+    handler.client_address = ("127.0.0.1", 0)
+    handler.server = SimpleNamespace(server_port=8765)
+    handler.headers = Message()
+    for key, value in {"Host": host, "Origin": origin, "Content-Type": content_type, "Content-Length": "38"}.items():
+        handler.headers.add_header(key, value)
+    response = []
+    handler._send_json = lambda status, body: response.append((status, body))
+    handler._read_json_body = (lambda: {"objective": "preview"}) if code == 200 else (
+        lambda: pytest.fail("A refused request must not read or dispatch the body"))
+    handler._handle_json_request()
+    assert response[0][0] == code and response[0][1]["execution_authorized"] is False

@@ -157,7 +157,8 @@ class RuntimeStateStore:
         self._coordinate_calibrations: dict[str, dict[str, Any]] = {}
         self._landing_sites: dict[str, dict[str, Any]] = {}
 
-    def claim_plan_execution(self, plan_id: str, fingerprint: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    def claim_plan_execution(self, plan_id: str, fingerprint: dict[str, Any], *,
+                             metadata: dict[str, Any] | None = None) -> tuple[dict[str, Any], bool]:
         """Process-local duplicate suppression; never authorizes or resumes a flight."""
         encoded = json.dumps(fingerprint, sort_keys=True, ensure_ascii=False, allow_nan=False)
         with self._lock:
@@ -169,12 +170,26 @@ class RuntimeStateStore:
                 if result is not None:
                     return copy.deepcopy(result), False
                 return {
+                    **prior["metadata"],
                     "result": "running", "plan": copy.deepcopy(fingerprint["plan"]),
                     "run_id": prior.get("run_id"), "execution_mode": "real",
                     "step_outcomes": [], "_http_status": 202,
                 }, False
-            self._plan_executions[plan_id] = {"fingerprint": encoded, "result": None}
+            self._plan_executions[plan_id] = {"fingerprint": encoded, "plan": copy.deepcopy(fingerprint["plan"]),
+                                             "metadata": copy.deepcopy(metadata or {}),
+                                             "result": None}
             return {}, True
+
+    def plan_execution_receipt(self, plan_id: str) -> dict[str, Any] | None:
+        """Read the existing execution; polling cannot claim a plan."""
+        with self._lock:
+            entry = self._plan_executions.get(plan_id)
+            if entry is None:
+                return None
+            if entry["result"] is not None:
+                return copy.deepcopy(entry["result"])
+            return {**entry["metadata"], "result": "running", "plan": copy.deepcopy(entry["plan"]),
+                    "run_id": entry.get("run_id"), "execution_mode": "real", "step_outcomes": []}
 
     def bind_plan_run(self, plan_id: str, run_id: str) -> None:
         with self._lock:
@@ -595,6 +610,20 @@ class RuntimeStateStore:
         """Last confirmed harness run, independent of live health freshness."""
         with self._lock:
             return self._active_simulation_run
+
+    def fresh_simulation_run_evidence(self) -> dict[str, Any] | None:
+        """Only the current producer sample, not a re-read of an old envelope."""
+        with self._lock:
+            evidence = self._simulation_evidence
+            received = self._simulation_evidence_received_at
+            if (not evidence or received is None or not self._active_simulation_run
+                    or evidence.get("run_id") != self._active_simulation_run
+                    or evidence.get("evidence_source") != "simulation_integrated_health"
+                    or evidence.get("process_identity_valid") is not True
+                    or self._monotonic() - received > evidence["valid_for_ms"] / 1000
+                    or not self._source_fresh(evidence)):
+                return None
+            return copy.deepcopy(evidence)
 
     def check_coordinate_calibration_run(self, evidence: dict[str, Any]) -> None:
         """Require the confirmed run once known; legacy unbound startup is unchanged."""

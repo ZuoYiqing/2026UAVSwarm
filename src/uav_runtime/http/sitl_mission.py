@@ -1,0 +1,391 @@
+"""Opt-in, loopback SITL preview source and pre-dispatch safety binding."""
+from __future__ import annotations
+
+from collections import OrderedDict
+from copy import deepcopy
+from dataclasses import dataclass, replace
+import hashlib
+import json
+import math
+from pathlib import Path
+from threading import Lock
+import time
+from typing import Any, Callable
+from urllib.error import URLError
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from uuid import uuid4
+
+from uav_runtime.agent.executor import StepOutcome, plan_step_identity
+from uav_runtime.http.preflight import check_peer_isolation
+from uav_runtime.http.sitl_proposal import (
+    AXES,
+    NODE_IDS,
+    PREVIEW_ID_PREFIX,
+    SitlPlanBlocked,
+    approved_routes,
+    check_approved_schedule,
+    compile_proposal,
+    position,
+)
+
+
+JSON_MAX_BYTES = 256 * 1024
+REVIEW_TTL_S = 300
+MAX_PENDING_PREVIEWS = 64
+ALGORITHM_TIMEOUT_S = 10
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+def _object(items: list[tuple[str, Any]]) -> dict:
+    result = dict(items)
+    if len(result) != len(items):
+        raise ValueError("duplicate JSON key")
+    return result
+
+
+def _json_document(data: bytes) -> dict:
+    if not 0 < len(data) <= JSON_MAX_BYTES:
+        raise ValueError("invalid JSON document size")
+    result = json.loads(data, object_pairs_hook=_object)
+    json.dumps(result, allow_nan=False)  # also rejects exponent overflow, NaN and Infinity
+    if not isinstance(result, dict):
+        raise ValueError("expected JSON object")
+    return result
+
+
+def _planner_url(url: str) -> str:
+    try:
+        parsed = urlsplit(url)
+        if (parsed.scheme == "http" and parsed.hostname == "127.0.0.1" and parsed.port
+                and parsed.port != 8765 and parsed.path == "/api/algorithm/sitl-preview"
+                and not parsed.username and not parsed.password and not parsed.fragment
+                and not parsed.query
+                and not any(char.isspace() or ord(char) < 32 for char in url)):
+            return url
+    except ValueError:
+        pass
+    raise ValueError("SITL planner requires http://127.0.0.1:<port>/api/algorithm/sitl-preview on a separate port")
+
+
+def validate_isolated_registry(registry: Any) -> None:
+    handles = registry.list_vehicles()
+    if len(handles) != len(NODE_IDS) or {h.config.node_id for h in handles} != NODE_IDS:
+        raise SitlPlanBlocked("three_local_sitl_nodes_required")
+    for handle in handles:
+        cfg = handle.config
+        system = int(cfg.node_id[-2:])
+        expected = f"udpin:127.0.0.1:{14539 + system}"
+        if (not cfg.enabled or cfg.backend != "px4_sitl" or cfg.backend_mode != "sitl"
+                or cfg.system_id != system or cfg.component_id != 1 or cfg.endpoint != expected
+                or cfg.telemetry_endpoint != expected):
+            raise SitlPlanBlocked("three_local_sitl_nodes_required", node_id=cfg.node_id)
+
+
+@dataclass(frozen=True)
+class ReviewedPlan:
+    plan: dict
+    snapshot_id: str
+    simulation_run_id: str
+    safety_sha256: str
+    expires_at: float
+
+
+class SitlMission:
+    def __init__(self, planner_url: str, safety_file: Path, *, registry: Any, store: Any,
+                 provider: Callable[[dict], dict] | None = None,
+                 clock: Callable[[], float] = time.monotonic,
+                 expected_run_id: str | None = None) -> None:
+        self.planner_url = _planner_url(planner_url)
+        validate_isolated_registry(registry)
+        self.safety_file, self.registry, self.store = safety_file, registry, store
+        self.provider = provider or self._request_candidate
+        self.clock = clock
+        self.expected_run_id = expected_run_id
+        self.execution_lock = Lock()
+        self._cache_lock = Lock()
+        self._previews: OrderedDict[str, ReviewedPlan] = OrderedDict()
+
+    def _request_candidate(self, payload: dict) -> dict:
+        request = Request(self.planner_url, data=json.dumps(payload, allow_nan=False).encode("utf-8"),
+                          headers={"Content-Type": "application/json", "Accept": "application/json"}, method="POST")
+        # Disable environment proxies and redirects; the operator configured a local provider.
+        opener = build_opener(ProxyHandler({}), _NoRedirect())
+        try:
+            with opener.open(request, timeout=ALGORITHM_TIMEOUT_S) as response:
+                document = response.read(JSON_MAX_BYTES + 1)
+        except (URLError, OSError, TimeoutError) as exc:
+            raise SitlPlanBlocked("algorithm_provider_unavailable") from exc
+        try:
+            return _json_document(document)
+        except (ValueError, RecursionError) as exc:
+            raise SitlPlanBlocked("invalid_algorithm_response") from exc
+
+    def _approval(self) -> tuple[dict, dict, str]:
+        try:
+            with self.safety_file.open("rb") as stream:
+                data = stream.read(JSON_MAX_BYTES + 1)
+            manifest = _json_document(data)
+        except FileNotFoundError as exc:
+            raise SitlPlanBlocked("simulation_approval_unavailable") from exc
+        except (OSError, ValueError, RecursionError) as exc:
+            raise SitlPlanBlocked("simulation_approval_invalid") from exc
+        return manifest, approved_routes(manifest), hashlib.sha256(data).hexdigest()
+
+    def _live_run(self, manifest: dict) -> str:
+        evidence = self.store.fresh_simulation_run_evidence()
+        if not evidence:
+            raise SitlPlanBlocked("fresh_simulation_health_required")
+        if self.expected_run_id is not None and evidence["run_id"] != self.expected_run_id:
+            raise SitlPlanBlocked("simulation_run_changed")
+        if (self.registry.scene_id != manifest["scene_id"] or self.registry.scene is None
+                or self.registry.scene.get("map_version") != manifest["map_version"]
+                or any(evidence.get(key) != manifest[key] for key in ("scene_id", "map_version", "world_sha256"))):
+            raise SitlPlanBlocked("simulation_approval_scene_mismatch")
+        world = evidence.get("world")
+        models = evidence.get("models")
+        model_rows = {row.get("node_id"): row.get("status") for row in models
+                      if isinstance(row, dict) and isinstance(row.get("node_id"), str)} if isinstance(models, list) else {}
+        if (evidence.get("clock_advancing") is not True or not isinstance(world, dict)
+                or world.get("status") != "ready" or any(model_rows.get(node) != "ready" for node in NODE_IDS)):
+            raise SitlPlanBlocked("simulation_not_ready")
+        return evidence["run_id"]
+
+    def _fleet(self, run_id: str, manifest: dict, routes: dict, *, airborne_node: str | None = None) -> list[dict]:
+        """Cached observations only; verify every parked vehicle, including earlier sorties."""
+        nodes, reasons = check_peer_isolation(self.registry)
+        if airborne_node is not None:
+            reasons = [reason for reason in reasons if reason != f"fresh_disarmed_evidence_unavailable:{airborne_node}"]
+        if reasons:
+            raise SitlPlanBlocked("fleet_not_ready", reason_codes=reasons)
+        result = []
+        for handle in self.registry.list_vehicles():
+            node_id = handle.config.node_id
+            state = nodes[node_id]["state_evidence"]
+            is_airborne = node_id == airborne_node
+            if is_airborne:
+                if (state.get("fresh") is not True or state.get("armed") is not True
+                        or state.get("landed_fresh") is not True or state.get("landed_state") != 2):
+                    raise SitlPlanBlocked("current_airborne_evidence_required", node_id=node_id)
+            elif state.get("landed_fresh") is not True or state.get("landed_state") != 1:
+                raise SitlPlanBlocked("fresh_landed_evidence_required", node_id=node_id)
+            context = self.store.ground_landing_context(node_id)
+            if not context:
+                raise SitlPlanBlocked("ground_reference_unavailable", node_id=node_id)
+            calibration, ground = context
+            offset = calibration["translation_scene_ned_m"]
+            reported = handle.session.local_position_evidence()
+            identity = handle.session.telemetry_health_evidence()
+            local = reported.get("local_position") or {}
+            sequence = reported.get("position_sequence")
+            epoch = reported.get("position_epoch")
+            age = reported.get("position_age_ms")
+            limits = manifest["live_conditions"]
+            if (calibration.get("context", {}).get("run_id") != run_id
+                    or calibration.get("scene_id") != manifest["scene_id"]
+                    or calibration.get("map_version") != manifest["map_version"]
+                    or ground.get("world_sha256") != manifest["world_sha256"]
+                    or ground.get("world_sha256_scheme") != "sha256-lf-v1"
+                    or ground.get("surface_id") != limits["landing_surface_id"]
+                    or reported.get("stale") is not False or not isinstance(reported.get("sample_timestamp"), str)
+                    or type(age) not in (int, float) or not 0 <= age <= limits["max_pose_wall_time_gap_s"] * 1000
+                    or type(sequence) is not int or type(epoch) is not int
+                    or epoch != calibration.get("session_position_epoch")
+                    or identity.get("heartbeat_fresh") is not True or identity.get("telemetry_fresh") is not True
+                    or identity.get("system_id") != handle.config.system_id
+                    or identity.get("component_id") != handle.config.component_id):
+                raise SitlPlanBlocked("current_calibrated_position_required", node_id=node_id)
+            raw = position({"north_m": local.get("x_m"), "east_m": local.get("y_m"),
+                            "down_m": local.get("z_down_m")}, "local_position")
+            point = {axis: raw[axis] + offset[direction] for axis, direction in zip(AXES, ("north", "east", "down"))}
+            start = routes[node_id]["start"]
+            if not is_airborne and math.dist(tuple(point.values()), tuple(start.values())) > routes[node_id]["tolerance"]:
+                raise SitlPlanBlocked("launch_position_outside_approval", node_id=node_id)
+            result.append({
+                "node_id": node_id, "connected": True, "stale": False, "armed": is_airborne, "landed": not is_airborne,
+                "spatial": {"frame": "scene_ned", "public_position_usable": True, "position_m": point,
+                            "sample_timestamp": reported["sample_timestamp"],
+                            "position_sequence": sequence, "position_epoch": epoch},
+            })
+        return result
+
+    def preview(self, objective: str) -> dict:
+        if self.execution_lock.locked():
+            raise SitlPlanBlocked("sitl_mission_busy")
+        manifest, routes, digest = self._approval()
+        run_id = self._live_run(manifest)
+        context = {
+            "snapshot_id": uuid4().hex, "simulation_run_id": run_id, "safety_evidence_id": manifest["evidence_id"],
+            **{key: manifest[key] for key in ("scene_id", "map_version", "coordinate_frame", "world_sha256")},
+            "fleet": self._fleet(run_id, manifest, routes),
+        }
+        proposal_bundle = self.provider({"contract_version": "1.0", "objective": objective, "context": deepcopy(context)})
+        preview_id = PREVIEW_ID_PREFIX + uuid4().hex
+        plan, candidate = compile_proposal(proposal_bundle, current=context, plan_id=preview_id)
+        if candidate.get("candidate_id") != manifest["candidate_id"]:
+            raise SitlPlanBlocked("candidate_not_approved_by_simulation")
+        check_approved_schedule(plan, routes)
+        plan.update(candidate_id=manifest["candidate_id"], safety_evidence_id=manifest["evidence_id"],
+                    world_sha256=manifest["world_sha256"])
+        # The upstream response can take seconds. The same current run and
+        # approved evidence must still exist before offering this for review.
+        current_manifest, _, current_digest = self._approval()
+        if current_digest != digest or self._live_run(current_manifest) != run_id:
+            raise SitlPlanBlocked("sitl_preview_context_changed")
+        review = ReviewedPlan(deepcopy(plan), context["snapshot_id"], run_id, digest, self.clock() + REVIEW_TTL_S)
+        with self._cache_lock:
+            self._previews[preview_id] = review
+            if len(self._previews) > MAX_PENDING_PREVIEWS:
+                self._previews.popitem(last=False)
+        return {"contract_version": "1.0", "result": "ready", "execution_authorized": False,
+                "plan_source": "algorithm", "candidate": candidate, "plan": plan, "preview_id": preview_id,
+                "snapshot_id": review.snapshot_id, "simulation_run_id": run_id, "approval_expires_in_s": REVIEW_TTL_S,
+                "failure_reason": None, "detail": None}
+
+    def reviewed_plan(self, preview_id: str) -> ReviewedPlan | None:
+        with self._cache_lock:
+            return deepcopy(self._previews.get(preview_id))
+
+    def recheck(self, review: ReviewedPlan, *, launch_node: str | None = None) -> None:
+        if launch_node is None and self.clock() >= review.expires_at:
+            raise SitlPlanBlocked("sitl_preview_expired")
+        if self.store.active_simulation_run_id() != review.simulation_run_id:
+            raise SitlPlanBlocked("simulation_run_changed")
+        manifest, routes, digest = self._approval()
+        if digest != review.safety_sha256:
+            raise SitlPlanBlocked("simulation_approval_changed")
+        if self._live_run(manifest) != review.simulation_run_id:
+            raise SitlPlanBlocked("simulation_run_changed")
+        check_approved_schedule(review.plan, routes)
+        self._fleet(review.simulation_run_id, manifest, routes)
+
+    def guard_context(self, review: ReviewedPlan) -> tuple[dict, dict]:
+        if self.store.active_simulation_run_id() != review.simulation_run_id:
+            raise SitlPlanBlocked("simulation_run_changed")
+        manifest, routes, digest = self._approval()
+        if digest != review.safety_sha256:
+            raise SitlPlanBlocked("simulation_approval_changed")
+        return manifest, routes
+
+
+class SitlFlightGuard:
+    """Compare the reviewed trajectory against cached evidence at flight phase boundaries."""
+
+    def __init__(self, mission: SitlMission, review: ReviewedPlan) -> None:
+        self.mission, self.review = mission, review
+        steps = review.plan["steps"]
+        self._return_steps = {step["node_id"]: steps[i - 1]["step_id"]
+                              for i, step in enumerate(steps) if step["action_type"] == "land"}
+        self._returns: dict[str, tuple[int, int]] = {}
+        self._landing_entries: dict[str, dict] = {}
+
+    def before(self, step: Any) -> None:
+        if step.action_type == "takeoff":
+            self.mission.recheck(self.review, launch_node=step.node_id)
+            return
+        manifest, routes = self.mission.guard_context(self.review)
+        if step.action_type == "land":
+            self._landing_entries[step.node_id] = self._check_descent_entry(step.node_id, manifest, routes)
+
+    def _check_descent_entry(self, node_id: str, manifest: dict, routes: dict) -> dict:
+        if node_id not in self._returns:
+            raise SitlPlanBlocked("verified_return_sample_required", node_id=node_id)
+        run_id = self.review.simulation_run_id
+        fleet = self.mission._fleet(run_id, manifest, routes, airborne_node=node_id)
+        sample = next(row["spatial"] for row in fleet if row["node_id"] == node_id)
+        epoch, sequence = self._returns[node_id]
+        if sample["position_epoch"] != epoch or sample["position_sequence"] < sequence:
+            raise SitlPlanBlocked("verified_return_sample_required", node_id=node_id)
+        north, east, down = (sample["position_m"][axis] for axis in AXES)
+        start = routes[node_id]["start"]
+        error = math.hypot(north - start["north_m"], east - start["east_m"])
+        ground_context = self.mission.store.ground_landing_context(node_id)
+        if (ground_context is None or ground_context[0].get("context", {}).get("run_id") != run_id
+                or ground_context[1].get("world_sha256") != manifest["world_sha256"]):
+            raise SitlPlanBlocked("ground_reference_unavailable", node_id=node_id)
+        agl = ground_context[1]["ground_down_m"] - down
+        lower, upper = manifest["live_conditions"]["landing_entry_altitude_agl_m"]
+        if error > routes[node_id]["landing_tolerance"] or not lower <= agl <= upper:
+            raise SitlPlanBlocked("landing_entry_outside_approval", node_id=node_id,
+                                  horizontal_error_m=error, altitude_agl_m=agl)
+        return {**sample, "altitude_agl_m": agl, "horizontal_error_m": error, "simulation_run_id": run_id}
+
+    def after(self, step: Any, outcome: StepOutcome) -> StepOutcome:
+        if not outcome.ok:
+            return outcome
+        node_id, raw = step.node_id, outcome.raw
+        if step.step_id == self._return_steps.get(node_id):
+            arrival, calibration = raw.get("completion_evidence"), raw.get("arrival_calibration")
+            sample = arrival.get("position_sample") if isinstance(arrival, dict) else None
+            identity = plan_step_identity(self.review.plan["plan_id"], step.step_id)
+            if (isinstance(sample, dict) and isinstance(calibration, dict)
+                    and raw.get("node_id") == node_id and raw.get("arrival_observed") is True
+                    and raw.get("lifecycle_status") == "succeeded"
+                    and all(raw.get(key) == identity[key] for key in ("request_id", "trace_id"))
+                    and calibration.get("simulation_run_id") == self.review.simulation_run_id
+                    and calibration.get("scene_id") == self.review.plan["scene_id"]
+                    and calibration.get("map_version") == self.review.plan["map_version"]
+                    and type(sample.get("position_epoch")) is int
+                    and sample["position_epoch"] == calibration.get("session_position_epoch")
+                    and type(sample.get("sequence")) is int and type(arrival.get("start_sequence")) is int
+                    and sample["sequence"] > arrival["start_sequence"]):
+                self._returns[node_id] = sample["position_epoch"], sample["sequence"]
+        if step.action_type != "land":
+            return outcome
+        try:
+            proof = self._verify_landing(step, raw)
+        except SitlPlanBlocked as exc:
+            return replace(outcome, ok=False, failure_reason=exc.code, evidence={**outcome.evidence, **exc.detail})
+        return replace(outcome, evidence={**outcome.evidence, "sitl_landing": proof})
+
+    def _verify_landing(self, step: Any, raw: dict) -> dict:
+        manifest, routes = self.mission.guard_context(self.review)
+        node_id, limits = step.node_id, manifest["live_conditions"]
+        entry = self._landing_entries[node_id]
+        observed = raw.get("completion_evidence")
+        if not isinstance(observed, dict):
+            raise SitlPlanBlocked("landing_pad_completion_unverified", node_id=node_id)
+        ground, reference = observed.get("ground_check"), observed.get("ground_reference")
+        identity = plan_step_identity(self.review.plan["plan_id"], step.step_id)
+        if (raw.get("node_id") != node_id or raw.get("lifecycle_status") != "succeeded"
+                or any(raw.get(key) != identity[key] for key in ("request_id", "trace_id"))
+                or observed.get("completion_reached") is not True or observed.get("armed") is not False
+                or observed.get("landed_state") != 1 or observed.get("position_fresh") is not True
+                or observed.get("position_epoch") != entry["position_epoch"]
+                or type(observed.get("position_sequence")) is not int
+                or type(observed.get("after_sequence")) is not int
+                or observed["position_sequence"] <= max(observed["after_sequence"], entry["position_sequence"])
+                or not isinstance(ground, dict) or ground.get("on_scene_ground") is not True
+                or not isinstance(reference, dict) or reference.get("world_sha256") != manifest["world_sha256"]
+                or reference.get("surface_id") != limits["landing_surface_id"]
+                or type(observed.get("ground_stable_samples")) is not int
+                or observed["ground_stable_samples"] < limits["landing_min_fresh_ground_pose_samples"]
+                or type(observed.get("ground_stable_ms")) is not int
+                or observed["ground_stable_ms"] < limits["landing_min_ground_sample_span_s"] * 1000):
+            raise SitlPlanBlocked("landing_pad_completion_unverified", node_id=node_id)
+        ned = ground.get("scene_position_ned_m")
+        if not isinstance(ned, dict):
+            raise SitlPlanBlocked("landing_pad_completion_unverified", node_id=node_id)
+        proof_position = position({axis: ned.get(direction) for axis, direction in zip(AXES, ("north", "east", "down"))},
+                                  "landing.position")
+        target = routes[node_id]["start"]
+        error = math.dist(tuple(proof_position.values()), tuple(target.values()))
+        vertical = abs(proof_position["down_m"] - reference["ground_down_m"])
+        if (error > min(routes[node_id]["tolerance"], limits["landing_completion_max_3d_error_m"])
+                or vertical > limits["landing_ground_z_tolerance_m"]):
+            raise SitlPlanBlocked("landing_pad_completion_unverified", node_id=node_id,
+                                  position_error_m=error, vertical_error_m=vertical)
+        # Also require every vehicle to be settled before recording the sortie as closed.
+        self.mission._fleet(self.review.simulation_run_id, manifest, routes)
+        return {"status": "verified", "simulation_run_id": self.review.simulation_run_id,
+                "scene_id": manifest["scene_id"], "map_version": manifest["map_version"],
+                "node_id": node_id, "position_m": proof_position, "position_error_m": error,
+                "vertical_error_m": vertical, "landed": True, "armed": False,
+                "position_epoch": observed["position_epoch"], "position_sequence": observed["position_sequence"],
+                "sample_timestamp": observed.get("position_sample_timestamp"),
+                "ground_stable_samples": observed["ground_stable_samples"],
+                "ground_stable_ms": observed["ground_stable_ms"], "entry": entry}
