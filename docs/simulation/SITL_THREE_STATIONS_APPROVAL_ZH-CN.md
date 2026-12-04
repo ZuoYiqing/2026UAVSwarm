@@ -54,3 +54,33 @@ UAV_RUNTIME_DEMO_ENABLED=0 UAV_RUNTIME_LOCAL_MODEL_ENABLED=0 UAV_RUNTIME_TELEMET
 ```
 
 Runtime 仍需新鲜的同 run 健康证据以及三架落地、上锁和可用的公共坐标。算法使用 Runtime 提交的现场上下文。复现预览时使用「三机分区飞抵，悬停后返回并降落。」，检查 `execution_authorized=false`、三个不同的飞抵航点和 15 个步骤。批准文件用于复现静态审查与当次预览，真实飞行验收以同一 run 的执行回执和独立位姿为准。[三机仿真运行手册](PX4_GAZEBO_3UAV_RUNBOOK_ZH-CN.md) · [Runtime 接口契约](../runtime_sitl_proposal_contract.md)
+
+## v2 返台停稳与 UAV-01 单机试验
+
+v2 沿用同一个算法候选、世界和几何复核。仅 LAND 前的最后一个返台 GOTO 携带位置容差 `0.30 m`、水平速度上限 `0.15 m/s`、垂直速度绝对值上限 `0.10 m/s` 和连续 `2 s` 的试验条件。下降入口水平偏差也收至 `0.30 m`，实际落台仍要求三维误差 ≤ `0.40 m`、落地且上锁。新版批准明确许可首架 UAV-01 的单机试验，UAV-02 和 UAV-03 在同一个管理 run 中保持停泊。批准仍为 `execution_authorized=false`。[v2 批准文件](fixtures/sitl_three_stations_v1/simulation-safety-approval-v2.json)
+
+使用支持返台停稳试验的 Runtime 版本。分别把同一份 v2 导出文件传给算法的 `--safety-file` 和 Runtime 的 `--sitl-safety-file`。单机试验在 Runtime 启动参数增加 `--sitl-single-vehicle-trial UAV-01`，保留原三机配置、三机预检及人工确认。
+
+```bash
+verify=simulation/px4_gazebo/scripts/verify_sitl_safety_approval.py
+approval_dir="$(mktemp -d)" &&
+  approval_file="$(python3 -B "$verify" --revision 2 --output "$approval_dir/simulation-safety-approval-v2.json")" &&
+  python3 -B "$verify" --revision 2 --verify-file "$approval_file"
+```
+
+启动 Harness 时使用 `UAV_SIM_NO_AUTOCALIB=1`，保留自动健康发布。试验的采样进程从启动到收尾保持同一个固定平移，缩短两轮采样间的等待来覆盖返台悬停。每批按最大残差 `0.040 m` 验证，TTL 保持 `60 s`。`evidence.capture_window` 提供实际采集起止时间，可核对这批采样是否发生在停稳之后。
+
+```bash
+python3 -B simulation/px4_gazebo/scripts/calibration_loop.py \
+  --preserve-translation --duration 3 --interval 2
+```
+
+确认前，从同一 WSL 环境、同一 `UAV_SIM_RUNTIME_ROOT` 和 `GZ_PARTITION` 开独立 Gazebo 观察。`run_id` 使用当前受管理 run。为本次试验准备一个新的 `evidence_dir`，采样持续时间要覆盖人工确认、完整架次和最终停泊。
+
+```bash
+python3 -B simulation/px4_gazebo/scripts/observe_sitl_gazebo_poses.py \
+  --runtime-root "$UAV_SIM_RUNTIME_ROOT" --run-id "$run_id" \
+  --output "$evidence_dir/gazebo-poses.jsonl" --duration 240
+```
+
+同一试验保存只读预览、人工确认、Runtime 执行回执和 Gazebo 位姿。检查单机范围与五条步骤，GOTO 的停稳样本和 LAND 前的新样本均有位置与速度证据。核对续期的采集窗口、同一个平移、结案时的有效性，并关联 Gazebo 同 run 的接地后样本。位姿文件记录每机到本台的三维误差与机间距。定位证据和实际落点分别判定。单机成功只记 UAV-01 试验 `1/1`，随后用新 run 按正式配置验收三机 L4。

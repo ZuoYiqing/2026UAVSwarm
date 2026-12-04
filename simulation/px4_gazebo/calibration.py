@@ -287,6 +287,7 @@ def capture_readonly_calibrations(
     manifest: dict[str, Any], *, duration_s: float = 3.0, interpolate: bool = False
 ) -> list[dict[str, Any]]:
     """Integrated sampler: PX4 uORB listener plus Gazebo, zero MAVLink sockets."""
+    started_at = harness.utc_now()
     vehicles = manifest["vehicles"]
     before = {v["node_id"]: read_origin_context(v) for v in vehicles}
     samples: dict[str, list[dict[str, Any]]] = {v["node_id"]: [] for v in vehicles}
@@ -306,12 +307,14 @@ def capture_readonly_calibrations(
                     values.append(evidence["sample"])
             time.sleep(.05)
         poses = future.result()
+    finished_at = harness.utc_now()
     results = []
     for vehicle in vehicles:
         node_id = vehicle["node_id"]
         pairs = pair_samples(poses, samples[node_id], vehicle["gazebo_model_name"], interpolate=interpolate)
         result = build_calibration(vehicle, manifest, pairs, before[node_id], read_origin_context(vehicle))
         result["evidence_source"] = "gazebo_pose_and_px4_uorb_vehicle_local_position"
+        result["evidence"]["capture_window"] = {"started_at": started_at, "finished_at": finished_at}
         results.append(result)
     return results
 
