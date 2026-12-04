@@ -227,10 +227,9 @@ class RealActionExecutor:
             for key in ("north_m", "east_m", "down_m"):
                 if key in params:
                     body[key] = float(params[key])
-            if "arrival_tolerance_m" in params:
-                body["arrival_tolerance_m"] = float(params["arrival_tolerance_m"])
-            if "hold_s" in params:
-                body["hold_s"] = float(params["hold_s"])
+            for key in ("arrival_tolerance_m", "hold_s", "max_horizontal_mps", "max_vertical_mps"):
+                if key in params:
+                    body[key] = float(params[key])
         elif action_type in ("hold_position", "hold"):
             # HOLD 的位置就是"当前位置"，不需要坐标参数；给的是判据参数。
             if "tolerance_m" in params:
@@ -287,6 +286,10 @@ class RealActionExecutor:
             if isinstance(arrival, dict):
                 evidence["arrival_error_m"] = arrival.get("last_error_m")
                 evidence["arrival_reason"] = arrival.get("reason")
+                if "max_speed_mps" in arrival:
+                    evidence["return_settling"] = {name: arrival.get(name) for name in (
+                        "settled", "speed_mps", "max_speed_mps", "hold_s", "target_error_m", "position_sample",
+                    )}
             restored = payload.get("restored")
             if isinstance(restored, dict):
                 # still_in_offboard is the dangerous one: the aircraft would be
@@ -294,6 +297,8 @@ class RealActionExecutor:
                 evidence["restored"] = restored.get("restored")
                 evidence["still_in_offboard"] = restored.get("still_in_offboard")
                 evidence["observed_sub_mode"] = restored.get("observed_sub_mode")
+                if "position_cursor" in restored:
+                    evidence["post_restore_position_cursor"] = restored["position_cursor"]
         elif action_type in ("hold_position", "hold"):
             # 关键证据是"位置真的没动"，不是"模式切成功了"。
             # 只报模式的话，飞控接受指令而飞机在飘的情况会被读成成功。

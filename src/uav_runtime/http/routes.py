@@ -60,7 +60,9 @@ from uav_runtime.http.mission_progress import MissionProgress, configured_covera
 from uav_runtime.http.planner_preview import PlanPreviewProvenance, serialize_plan_preview
 from uav_runtime.http.preflight import check_preflight, check_peer_isolation
 from uav_runtime.http.sitl_mission import ReviewedPlan, SitlFlightGuard, SitlMission
-from uav_runtime.http.sitl_proposal import PREVIEW_ID_PREFIX, PREVIEW_PATH as SITL_PREVIEW_PATH, SitlPlanBlocked
+from uav_runtime.http.sitl_proposal import (
+    PREVIEW_ID_PREFIX, PREVIEW_PATH as SITL_PREVIEW_PATH, RETURN_SPEED_FIELDS, SitlPlanBlocked, finite_number,
+)
 from uav_runtime.runtime.vehicle_registry import VehicleHandle, VehicleRegistry, VehicleRegistryError
 
 AUDIT_PATH = os.environ.get("UAV_RUNTIME_AUDIT_PATH", "audit/runtime.audit.jsonl")
@@ -410,6 +412,7 @@ def _execute_flight_action(
     *,
     action: str,
     smoke: bool = False,
+    settling_speed_limits: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     handle, selection = _resolve_vehicle(req, require_online=True)
     cfg = handle.config.to_mavlink_config()
@@ -423,7 +426,7 @@ def _execute_flight_action(
         request_id=req.request_id,
         trace_id=req.trace_id,
         idempotency_key=req.idempotency_key,
-        request_fingerprint=_request_fingerprint(req, action=action, smoke=smoke),
+        request_fingerprint={**_request_fingerprint(req, action=action, smoke=smoke), **(settling_speed_limits or {})},
         source=req.command_source,
     )
     if not created:
@@ -647,6 +650,7 @@ def _execute_flight_action(
                 "command_timeout_ms": req.command_timeout_ms,
                 "observe_timeout_ms": req.observe_timeout_ms,
                 "_cancel_event": cancel_event,
+                **(settling_speed_limits or {}),
             }
         elif action in ("hold_position", "hold"):
             assert isinstance(req, HoldPositionRequest)
@@ -794,14 +798,27 @@ def land(payload: dict[str, Any]) -> dict[str, Any]:
     return _execute_flight_action(LandRequest.from_json(payload), action="land")
 
 
-def goto(payload: dict[str, Any]) -> dict[str, Any]:
+def goto(payload: dict[str, Any], *, reviewed_sitl_step: bool = False) -> dict[str, Any]:
     """飞到共享 scene_ned 坐标系下的指定点（OFFBOARD 位置控制）。
 
     坐标换算与标定校验在 _execute_flight_action 内完成：本端点收到的目标是
     scene_ned，必须减掉标定平移量才是 SET_POSITION_TARGET_LOCAL_NED 需要的
     本机 vehicle_local_ned。
     """
-    return _execute_flight_action(GotoRequest.from_json(payload), action="goto")
+    req = GotoRequest.from_json(payload)
+    if not any(key in payload for key in RETURN_SPEED_FIELDS):
+        return _execute_flight_action(req, action="goto")
+    if not reviewed_sitl_step:
+        raise RequestValidationError("invalid_parameter", "max_horizontal_mps",
+                                     "Settling limits only apply to a reviewed SITL return step")
+    try:
+        limits = {name: finite_number(payload.get(name), name) for name in RETURN_SPEED_FIELDS}
+        if not (0 < limits["max_horizontal_mps"] <= 0.15 and 0 < limits["max_vertical_mps"] <= 0.10
+                and req.hold_s >= 2 and req.arrival_tolerance_m <= 0.30):
+            raise SitlPlanBlocked("invalid_return_settling_parameters")
+    except SitlPlanBlocked as exc:
+        raise RequestValidationError("invalid_parameter", "return_settling", exc.code) from exc
+    return _execute_flight_action(req, action="goto", settling_speed_limits=limits)
 
 
 def hold_position(payload: dict[str, Any]) -> dict[str, Any]:
@@ -968,6 +985,8 @@ def _execute_plan_request(
 ) -> dict[str, Any]:
     metadata = ({"contract_version": "1.0", "execution_scope": "sitl", "simulation_run_id": review.simulation_run_id,
                  "snapshot_id": review.snapshot_id, "simulation_approval_sha256": review.safety_sha256} if review else {})
+    if review is not None and "single_vehicle_trial_node_id" in review.plan:
+        metadata["single_vehicle_trial_node_id"] = review.plan["single_vehicle_trial_node_id"]
     try:
         prior, created = RUNTIME_STATE_STORE.claim_plan_execution(req.plan["plan_id"], {
             "plan": req.plan, "operator_id": req.operator_id, "decision": req.decision,
@@ -1142,8 +1161,10 @@ def _plans_execute_once(
                                     for source, current in zip(payload_plan["steps"], result["plan"]["steps"])]}
         if RUNTIME_STATE_STORE.active_simulation_run_id() != review.simulation_run_id:
             result.update(result="failed", failure_reason="simulation_run_changed")
-        elif result["result"] == "completed" and progress.snapshot()["waypoints_reached"] != 3:
-            result.update(result="failed", failure_reason="mission_arrival_evidence_incomplete")
+        elif result["result"] == "completed":
+            observed = progress.snapshot()
+            if observed["waypoints_reached"] != observed["waypoints_total"]:
+                result.update(result="failed", failure_reason="mission_arrival_evidence_incomplete")
     progress.finish(result.get("result"))
     if review is not None:
         observed = progress.snapshot()
@@ -1481,7 +1502,8 @@ def dispatch(
             and normalized != "/api/actions/land" and not _reviewed_sitl_step):
         return 403, {"error": "sitl_reviewed_preview_required", "execution_authorized": False}
     try:
-        return _dispatch_known(method, normalized, path=path, payload=payload, query=query, preview_model=preview_model)
+        return _dispatch_known(method, normalized, path=path, payload=payload, query=query,
+                               preview_model=preview_model, reviewed_sitl_step=_reviewed_sitl_step)
     except VehicleRegistryError as exc:
         return exc.status, {"version": "1.0", "timestamp": _utc_now(), **exc.to_dict(), "source": "vehicle_registry"}
     except ActionLifecycleError as exc:
@@ -1494,6 +1516,7 @@ def dispatch(
 def _dispatch_known(
     method: str, normalized: str, *, path: str, payload: dict[str, Any], query: str,
     preview_model: LocalPreviewModel | None = None,
+    reviewed_sitl_step: bool = False,
 ) -> tuple[int, Any]:
     if method == "GET" and normalized == "/api/mission/progress":
         return 200, mission_progress()
@@ -1529,7 +1552,7 @@ def _dispatch_known(
         result = land(payload)
         return int(result.pop("_http_status", 200)), result
     if method == "POST" and normalized == "/api/actions/goto":
-        result = goto(payload)
+        result = goto(payload, reviewed_sitl_step=True) if reviewed_sitl_step else goto(payload)
         return int(result.pop("_http_status", 200)), result
     if method == "POST" and normalized == "/api/actions/hold-position":
         result = hold_position(payload)

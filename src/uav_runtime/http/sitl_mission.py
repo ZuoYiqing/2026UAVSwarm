@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from copy import deepcopy
 from dataclasses import dataclass, replace
+from datetime import datetime
 import hashlib
 import json
 import math
@@ -17,15 +18,19 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from uuid import uuid4
 
 from uav_runtime.agent.executor import StepOutcome, plan_step_identity
+from uav_runtime.adapters.mavlink_backend_session import PX4_CUSTOM_MAIN_MODE_AUTO, PX4_CUSTOM_SUB_MODE_AUTO_LOITER
 from uav_runtime.http.preflight import check_peer_isolation
+from uav_runtime.http.schemas import LandRequest
 from uav_runtime.http.sitl_proposal import (
     AXES,
     NODE_IDS,
     PREVIEW_ID_PREFIX,
     SitlPlanBlocked,
     approved_routes,
+    bind_approved_return_parameters,
     check_approved_schedule,
     compile_proposal,
+    finite_number,
     position,
 )
 
@@ -34,6 +39,10 @@ JSON_MAX_BYTES = 256 * 1024
 REVIEW_TTL_S = 300
 MAX_PENDING_PREVIEWS = 64
 ALGORITHM_TIMEOUT_S = 10
+LAND_HANDOFF_WAIT_S = 20.0
+LAND_POST_RESTORE_SAMPLE_WAIT_S = 2.0
+_LAND_DEFAULTS = LandRequest()
+LAND_MINIMUM_CALIBRATION_MS = 3 * _LAND_DEFAULTS.command_timeout_ms + _LAND_DEFAULTS.observe_timeout_ms + 1000
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -93,19 +102,26 @@ class ReviewedPlan:
     simulation_run_id: str
     safety_sha256: str
     expires_at: float
+    full_plan: dict | None = None
 
 
 class SitlMission:
     def __init__(self, planner_url: str, safety_file: Path, *, registry: Any, store: Any,
                  provider: Callable[[dict], dict] | None = None,
                  clock: Callable[[], float] = time.monotonic,
-                 expected_run_id: str | None = None) -> None:
+                 expected_run_id: str | None = None,
+                 single_vehicle_trial: str | None = None,
+                 sleep: Callable[[float], None] = time.sleep) -> None:
         self.planner_url = _planner_url(planner_url)
         validate_isolated_registry(registry)
         self.safety_file, self.registry, self.store = safety_file, registry, store
         self.provider = provider or self._request_candidate
         self.clock = clock
+        self.sleep = sleep
         self.expected_run_id = expected_run_id
+        if single_vehicle_trial not in (None, "UAV-01"):
+            raise ValueError("only UAV-01 is supported for the isolated SITL trial")
+        self.single_vehicle_trial = single_vehicle_trial
         self.execution_lock = Lock()
         self._cache_lock = Lock()
         self._previews: OrderedDict[str, ReviewedPlan] = OrderedDict()
@@ -134,7 +150,13 @@ class SitlMission:
             raise SitlPlanBlocked("simulation_approval_unavailable") from exc
         except (OSError, ValueError, RecursionError) as exc:
             raise SitlPlanBlocked("simulation_approval_invalid") from exc
-        return manifest, approved_routes(manifest), hashlib.sha256(data).hexdigest()
+        routes = approved_routes(manifest)
+        if self.single_vehicle_trial is not None and (
+            manifest["live_conditions"].get("single_vehicle_trial_node_id") != self.single_vehicle_trial
+            or next(iter(routes)) != self.single_vehicle_trial
+        ):
+            raise SitlPlanBlocked("sitl_single_vehicle_trial_not_approved", node_id=self.single_vehicle_trial)
+        return manifest, routes, hashlib.sha256(data).hexdigest()
 
     def _live_run(self, manifest: dict) -> str:
         evidence = self.store.fresh_simulation_run_evidence()
@@ -209,7 +231,9 @@ class SitlMission:
                 "node_id": node_id, "connected": True, "stale": False, "armed": is_airborne, "landed": not is_airborne,
                 "spatial": {"frame": "scene_ned", "public_position_usable": True, "position_m": point,
                             "sample_timestamp": reported["sample_timestamp"],
-                            "position_sequence": sequence, "position_epoch": epoch},
+                            "position_sequence": sequence, "position_epoch": epoch,
+                            **({"velocity_ned_mps": reported.get("velocity_ned_mps"), "mode": state.get("mode")}
+                               if is_airborne else {})},
             })
         return result
 
@@ -228,15 +252,22 @@ class SitlMission:
         plan, candidate = compile_proposal(proposal_bundle, current=context, plan_id=preview_id)
         if candidate.get("candidate_id") != manifest["candidate_id"]:
             raise SitlPlanBlocked("candidate_not_approved_by_simulation")
-        check_approved_schedule(plan, routes)
+        plan = bind_approved_return_parameters(plan, routes)
         plan.update(candidate_id=manifest["candidate_id"], safety_evidence_id=manifest["evidence_id"],
-                    world_sha256=manifest["world_sha256"])
+                    world_sha256=manifest["world_sha256"], approval_revision=manifest["approval_revision"])
+        full_plan = None
+        if self.single_vehicle_trial is not None:
+            full_plan = plan
+            plan = {**plan, "single_vehicle_trial_node_id": self.single_vehicle_trial,
+                    "mission_type": "sitl_single_vehicle_return_trial",
+                    "steps": [step for step in plan["steps"] if step["node_id"] == self.single_vehicle_trial]}
         # The upstream response can take seconds. The same current run and
         # approved evidence must still exist before offering this for review.
         current_manifest, _, current_digest = self._approval()
         if current_digest != digest or self._live_run(current_manifest) != run_id:
             raise SitlPlanBlocked("sitl_preview_context_changed")
-        review = ReviewedPlan(deepcopy(plan), context["snapshot_id"], run_id, digest, self.clock() + REVIEW_TTL_S)
+        review = ReviewedPlan(deepcopy(plan), context["snapshot_id"], run_id, digest, self.clock() + REVIEW_TTL_S,
+                              deepcopy(full_plan))
         with self._cache_lock:
             self._previews[preview_id] = review
             if len(self._previews) > MAX_PENDING_PREVIEWS:
@@ -260,7 +291,7 @@ class SitlMission:
             raise SitlPlanBlocked("simulation_approval_changed")
         if self._live_run(manifest) != review.simulation_run_id:
             raise SitlPlanBlocked("simulation_run_changed")
-        check_approved_schedule(review.plan, routes)
+        check_approved_schedule(review.full_plan or review.plan, routes)
         self._fleet(review.simulation_run_id, manifest, routes)
 
     def guard_context(self, review: ReviewedPlan) -> tuple[dict, dict]:
@@ -272,6 +303,36 @@ class SitlMission:
         return manifest, routes
 
 
+def _timestamp(value: Any) -> float | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return stamp.timestamp() if stamp.tzinfo is not None else None
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _speed(value: Any) -> dict[str, float] | None:
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        return None
+    try:
+        vx, vy, vz = (finite_number(v, "velocity_ned_mps") for v in value)
+    except SitlPlanBlocked:
+        return None
+    horizontal = math.hypot(vx, vy)
+    return {"horizontal": horizontal, "vertical": abs(vz)} if math.isfinite(horizontal) else None
+
+
+@dataclass(frozen=True)
+class ReturnHandoff:
+    epoch: int
+    restored_cursor: int
+    settled_at: float
+    calibration: dict
+    ground: dict
+
+
 class SitlFlightGuard:
     """Compare the reviewed trajectory against cached evidence at flight phase boundaries."""
 
@@ -280,39 +341,98 @@ class SitlFlightGuard:
         steps = review.plan["steps"]
         self._return_steps = {step["node_id"]: steps[i - 1]["step_id"]
                               for i, step in enumerate(steps) if step["action_type"] == "land"}
-        self._returns: dict[str, tuple[int, int]] = {}
+        self._return_contexts: dict[str, tuple[dict, dict]] = {}
+        self._returns: dict[str, ReturnHandoff] = {}
         self._landing_entries: dict[str, dict] = {}
 
     def before(self, step: Any) -> None:
         if step.action_type == "takeoff":
             self.mission.recheck(self.review, launch_node=step.node_id)
             return
-        manifest, routes = self.mission.guard_context(self.review)
         if step.action_type == "land":
-            self._landing_entries[step.node_id] = self._check_descent_entry(step.node_id, manifest, routes)
+            self._landing_entries[step.node_id] = self._check_descent_entry(step.node_id)
+            return
+        manifest, _ = self.mission.guard_context(self.review)
+        if step.step_id == self._return_steps.get(step.node_id):
+            context = self.mission.store.ground_landing_context(step.node_id)
+            if context is None or context[1].get("world_sha256") != manifest["world_sha256"]:
+                raise SitlPlanBlocked("ground_reference_unavailable", node_id=step.node_id)
+            self._return_contexts[step.node_id] = context
 
-    def _check_descent_entry(self, node_id: str, manifest: dict, routes: dict) -> dict:
+    def _check_descent_entry(self, node_id: str) -> dict:
         if node_id not in self._returns:
             raise SitlPlanBlocked("verified_return_sample_required", node_id=node_id)
-        run_id = self.review.simulation_run_id
-        fleet = self.mission._fleet(run_id, manifest, routes, airborne_node=node_id)
-        sample = next(row["spatial"] for row in fleet if row["node_id"] == node_id)
-        epoch, sequence = self._returns[node_id]
-        if sample["position_epoch"] != epoch or sample["position_sequence"] < sequence:
-            raise SitlPlanBlocked("verified_return_sample_required", node_id=node_id)
-        north, east, down = (sample["position_m"][axis] for axis in AXES)
-        start = routes[node_id]["start"]
-        error = math.hypot(north - start["north_m"], east - start["east_m"])
-        ground_context = self.mission.store.ground_landing_context(node_id)
-        if (ground_context is None or ground_context[0].get("context", {}).get("run_id") != run_id
-                or ground_context[1].get("world_sha256") != manifest["world_sha256"]):
-            raise SitlPlanBlocked("ground_reference_unavailable", node_id=node_id)
-        agl = ground_context[1]["ground_down_m"] - down
-        lower, upper = manifest["live_conditions"]["landing_entry_altitude_agl_m"]
-        if error > routes[node_id]["landing_tolerance"] or not lower <= agl <= upper:
-            raise SitlPlanBlocked("landing_entry_outside_approval", node_id=node_id,
-                                  horizontal_error_m=error, altitude_agl_m=agl)
-        return {**sample, "altitude_agl_m": agl, "horizontal_error_m": error, "simulation_run_id": run_id}
+        handoff = self._returns[node_id]
+        started = self.mission.clock()
+        hover_started_at = None
+        while True:
+            manifest, routes = self.mission.guard_context(self.review)
+            run_id = self.review.simulation_run_id
+            fleet = self.mission._fleet(run_id, manifest, routes, airborne_node=node_id)
+            sample = next(row["spatial"] for row in fleet if row["node_id"] == node_id)
+            if sample["position_epoch"] != handoff.epoch:
+                raise SitlPlanBlocked("verified_return_sample_required", node_id=node_id)
+            elapsed = self.mission.clock() - started
+            sample_time = _timestamp(sample["sample_timestamp"])
+            if (sample["position_sequence"] <= handoff.restored_cursor or sample_time is None
+                    or sample_time <= handoff.settled_at):
+                if elapsed >= LAND_POST_RESTORE_SAMPLE_WAIT_S:
+                    raise SitlPlanBlocked("landing_entry_not_settled", node_id=node_id,
+                                          reason="fresh_post_restore_sample_required")
+                self.mission.sleep(0.10)
+                continue
+            mode = sample.get("mode") or {}
+            if (mode.get("main_mode"), mode.get("sub_mode")) != (
+                PX4_CUSTOM_MAIN_MODE_AUTO, PX4_CUSTOM_SUB_MODE_AUTO_LOITER,
+            ):
+                raise SitlPlanBlocked("landing_entry_not_settled", node_id=node_id, reason="auto_loiter_not_confirmed")
+            limits = routes[node_id]["steps"][-2]["params"]
+            point = sample["position_m"]
+            pad = routes[node_id]["start"]
+            horizontal_error = math.hypot(point["north_m"] - pad["north_m"], point["east_m"] - pad["east_m"])
+            return_error = math.dist(tuple(point[axis] for axis in AXES), tuple(limits[axis] for axis in AXES))
+            if (horizontal_error > routes[node_id]["landing_tolerance"]
+                    or return_error > limits["arrival_tolerance_m"]):
+                raise SitlPlanBlocked("landing_entry_position_drift", node_id=node_id,
+                                      horizontal_error_m=horizontal_error, return_error_m=return_error)
+            speed = _speed(sample.get("velocity_ned_mps"))
+            if (speed is None or speed["horizontal"] > limits["max_horizontal_mps"]
+                    or speed["vertical"] > limits["max_vertical_mps"]):
+                raise SitlPlanBlocked("landing_entry_not_settled", node_id=node_id,
+                                      reason="return_speed_unavailable_or_outside_approval", speed_mps=speed)
+            ground_context = self.mission.store.ground_landing_context(node_id)
+            if (ground_context is None or ground_context[1] != handoff.ground
+                    or not self.mission.store.calibration_matches_action_reference(handoff.calibration, ground_context[0])):
+                raise SitlPlanBlocked("ground_reference_changed_or_stale", node_id=node_id)
+            calibration, ground = ground_context
+            agl = ground["ground_down_m"] - point["down_m"]
+            lower, upper = manifest["live_conditions"]["landing_entry_altitude_agl_m"]
+            if not lower <= agl <= upper:
+                raise SitlPlanBlocked("landing_entry_outside_approval", node_id=node_id, altitude_agl_m=agl)
+
+            # No command is sent during this bounded hold. Each check still
+            # requires a fresh, same-epoch post-restore pose and speed.
+            hover_started_at = sample_time if hover_started_at is None else hover_started_at
+            capture = (calibration.get("evidence") or {}).get("capture_window")
+            begin = _timestamp(capture.get("started_at")) if isinstance(capture, dict) else None
+            end = _timestamp(capture.get("finished_at")) if isinstance(capture, dict) else None
+            published = _timestamp(calibration.get("source_timestamp"))
+            remaining = self.mission.store.calibration_remaining_ms(calibration)
+            if (calibration["calibration_version"] != handoff.calibration["calibration_version"]
+                    and begin is not None and end is not None and published is not None
+                    and hover_started_at <= begin < end <= min(sample_time, published)
+                    and remaining >= LAND_MINIMUM_CALIBRATION_MS):
+                return {**sample, "altitude_agl_m": agl, "horizontal_error_m": horizontal_error,
+                        "return_error_m": return_error, "simulation_run_id": run_id,
+                        "speed_mps": speed, "post_restore_position_cursor": handoff.restored_cursor,
+                        "landing_calibration": {"calibration_version": calibration["calibration_version"],
+                                                "source_timestamp": calibration["source_timestamp"],
+                                                "capture_window": capture, "remaining_ms": remaining,
+                                                "required_remaining_ms": LAND_MINIMUM_CALIBRATION_MS}}
+            if elapsed >= LAND_HANDOFF_WAIT_S:
+                raise SitlPlanBlocked("landing_calibration_renewal_unavailable", node_id=node_id,
+                                      remaining_ms=remaining, required_remaining_ms=LAND_MINIMUM_CALIBRATION_MS)
+            self.mission.sleep(0.10)
 
     def after(self, step: Any, outcome: StepOutcome) -> StepOutcome:
         if not outcome.ok:
@@ -322,18 +442,37 @@ class SitlFlightGuard:
             arrival, calibration = raw.get("completion_evidence"), raw.get("arrival_calibration")
             sample = arrival.get("position_sample") if isinstance(arrival, dict) else None
             identity = plan_step_identity(self.review.plan["plan_id"], step.step_id)
+            restored = raw.get("restored")
+            captured = self._return_contexts.get(node_id)
+            sample_time = _timestamp(sample.get("sample_timestamp")) if isinstance(sample, dict) else None
+            speed = _speed(sample.get("velocity_ned_mps")) if isinstance(sample, dict) else None
+            try:
+                hold_s = finite_number(arrival.get("hold_s"), "return_hold_s") if isinstance(arrival, dict) else 0
+            except SitlPlanBlocked:
+                hold_s = 0
             if (isinstance(sample, dict) and isinstance(calibration, dict)
+                    and captured is not None and sample_time is not None and speed is not None
+                    and arrival.get("settled") is True and hold_s >= step.params["hold_s"]
+                    and speed["horizontal"] <= step.params["max_horizontal_mps"]
+                    and speed["vertical"] <= step.params["max_vertical_mps"]
+                    and isinstance(restored, dict) and restored.get("restored") is True
+                    and (restored.get("observed_main_mode"), restored.get("observed_sub_mode"))
+                    == (PX4_CUSTOM_MAIN_MODE_AUTO, PX4_CUSTOM_SUB_MODE_AUTO_LOITER)
                     and raw.get("node_id") == node_id and raw.get("arrival_observed") is True
                     and raw.get("lifecycle_status") == "succeeded"
                     and all(raw.get(key) == identity[key] for key in ("request_id", "trace_id"))
                     and calibration.get("simulation_run_id") == self.review.simulation_run_id
                     and calibration.get("scene_id") == self.review.plan["scene_id"]
                     and calibration.get("map_version") == self.review.plan["map_version"]
+                    and calibration.get("translation_scene_ned_m") == captured[0].get("translation_scene_ned_m")
                     and type(sample.get("position_epoch")) is int
                     and sample["position_epoch"] == calibration.get("session_position_epoch")
+                    and sample["position_epoch"] == restored.get("position_epoch")
                     and type(sample.get("sequence")) is int and type(arrival.get("start_sequence")) is int
+                    and type(restored.get("position_cursor")) is int and restored["position_cursor"] >= sample["sequence"]
                     and sample["sequence"] > arrival["start_sequence"]):
-                self._returns[node_id] = sample["position_epoch"], sample["sequence"]
+                self._returns[node_id] = ReturnHandoff(sample["position_epoch"], restored["position_cursor"],
+                                                       sample_time, *captured)
         if step.action_type != "land":
             return outcome
         try:

@@ -61,6 +61,7 @@ class Px4RuntimeActionAdapter:
                 command_timeout_ms=arguments.get("command_timeout_ms"),
                 observe_timeout_ms=arguments.get("observe_timeout_ms"),
                 cancel_event=arguments.get("_cancel_event"),
+                **{key: arguments[key] for key in ("max_horizontal_mps", "max_vertical_mps") if key in arguments},
             )
         elif action in ("hold_position", "hold"):
             # HOLD 不需要坐标，也就不需要标定平移量 —— 它的语义是"待在现在这里"。
