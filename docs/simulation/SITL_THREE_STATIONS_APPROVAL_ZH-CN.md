@@ -83,4 +83,23 @@ python3 -B simulation/px4_gazebo/scripts/observe_sitl_gazebo_poses.py \
   --output "$evidence_dir/gazebo-poses.jsonl" --duration 240
 ```
 
-同一试验保存只读预览、人工确认、Runtime 执行回执和 Gazebo 位姿。检查单机范围与五条步骤，GOTO 的停稳样本和 LAND 前的新样本均有位置与速度证据。核对续期的采集窗口、同一个平移、结案时的有效性，并关联 Gazebo 同 run 的接地后样本。位姿文件记录每机到本台的三维误差与机间距。定位证据和实际落点分别判定。单机成功只记 UAV-01 试验 `1/1`，随后用新 run 按正式配置验收三机 L4。
+### 本机人工确认单机试验
+
+单机预览类型为 `sitl_single_vehicle_return_trial`。现有主控台确认按钮针对完整三机任务，单机试验由操作者直接使用同一个 Runtime 人工确认接口。先获取只读预览。
+
+```bash
+curl --noproxy '*' -fsS -H 'Content-Type: application/json' \
+  --data '{"objective":"三机分区飞抵，悬停后返回并降落。"}' \
+  http://127.0.0.1:8765/api/plans/preview -o "$evidence_dir/preview.json"
+python3 -m json.tool "$evidence_dir/preview.json"
+```
+
+检查 `result=ready`、`execution_authorized=false`、`plan.single_vehicle_trial_node_id=UAV-01`、五条执行步骤均属 UAV-01，且 `simulation_run_id` 与当前观察的 run 一致。操作者同意后，手工写入 `approval.json`，填写这次回包的 `preview_id`、自己的 `operator_id` 和 `"decision":"approve"`，单独提交这一次确认。
+
+```bash
+curl --noproxy '*' -fsS -H 'Content-Type: application/json' \
+  --data-binary "@$evidence_dir/approval.json" \
+  http://127.0.0.1:8765/api/plans/execute -o "$evidence_dir/execution.json"
+```
+
+同一试验保存只读预览、人工确认、Runtime 执行回执和 Gazebo 位姿。GOTO 的停稳样本和 LAND 前的新样本均需有位置与速度证据。核对续期的采集窗口、同一个平移、结案时的有效性，并关联 Gazebo 同 run 的接地后样本。位姿文件记录每机到本台的三维误差与机间距。定位证据和实际落点分别判定。单机成功只记 UAV-01 试验 `1/1`，随后用新 run 按正式配置验收三机 L4。
