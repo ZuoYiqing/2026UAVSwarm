@@ -566,6 +566,8 @@ class Px4SitlBackend:
         translation_scene_ned_m: dict[str, float],
         altitude_tolerance_m: float = 1.0,
         hold_s: float = 1.0,
+        max_horizontal_mps: float | None = None,
+        max_vertical_mps: float | None = None,
         command_timeout_ms: int | None = None,
         observe_timeout_ms: int | None = None,
         cancel_event: threading.Event | None = None,
@@ -635,6 +637,8 @@ class Px4SitlBackend:
                 hold_s=float(hold_s),
                 timeout_s=timeout_s,
                 cancel_event=cancel_event,
+                **({"max_horizontal_mps": max_horizontal_mps, "max_vertical_mps": max_vertical_mps}
+                   if max_horizontal_mps is not None or max_vertical_mps is not None else {}),
             )
         except Exception as exc:  # noqa: BLE001
             result["failure_reason"] = f"px4_goto_exception:{type(exc).__name__}"

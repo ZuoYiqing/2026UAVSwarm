@@ -18,6 +18,8 @@ IDENTITY = (
     "map_version", "coordinate_frame", "world_sha256",
 )
 MAX_STEPS_PER_VEHICLE = 20
+RETURN_SPEED_FIELDS = ("max_horizontal_mps", "max_vertical_mps")
+RETURN_SETTLING_FIELDS = ("arrival_tolerance_m", "hold_s", *RETURN_SPEED_FIELDS)
 ACTION_FIELDS = {
     "TAKEOFF": {"altitude_m"},
     "GOTO": {"waypoint_id", "waypoint_role"},
@@ -187,13 +189,15 @@ def approved_routes(manifest: Any) -> dict[str, dict]:
             or manifest.get("world_sha256_scheme") != "sha256-lf-v1"
             or not re.fullmatch(r"[a-f0-9]{64}", str(manifest.get("world_sha256", "")))):
         raise SitlPlanBlocked("simulation_approval_invalid")
+    if type(manifest.get("approval_revision")) is not int or manifest["approval_revision"] != 2:
+        raise SitlPlanBlocked("simulation_approval_revision_required", required_revision=2)
     for field in ("evidence_id", "candidate_id", "scene_id", "map_version"):
         require_id(manifest.get(field), field)
     limits = manifest.get("live_conditions")
     if not isinstance(limits, dict):
         raise SitlPlanBlocked("simulation_approval_invalid", field="live_conditions")
     for field, cap in (
-        ("all_parked_3d_tolerance_m", 0.4), ("landing_entry_max_horizontal_error_m", 0.5),
+        ("all_parked_3d_tolerance_m", 0.4), ("landing_entry_max_horizontal_error_m", 0.3),
         ("landing_ground_z_tolerance_m", 0.3), ("landing_completion_max_3d_error_m", 0.4),
         ("max_pose_wall_time_gap_s", 1.0),
     ):
@@ -236,7 +240,26 @@ def approved_routes(manifest: Any) -> dict[str, dict]:
                 approved["waypoint_id"] = require_id(step.get("waypoint_id"), "waypoint_id")
                 approved["waypoint_role"] = step.get("waypoint_role")
             normalized.append(approved)
-        result[node] = {"start": position(row.get("launch_position_m"), "launch_position_m"),
+        pad = position(row.get("launch_position_m"), "launch_position_m")
+        returning = normalized[-2]
+        if (normalized[-1]["action_type"] != "land" or returning["action_type"] != "goto"
+                or returning.get("waypoint_role") != "transit"
+                or any(returning["params"].get(axis) != pad[axis] for axis in AXES[:2])):
+            raise SitlPlanBlocked("return_handoff_not_above_approved_pad", node_id=node)
+        params = returning["params"]
+        if not set(RETURN_SETTLING_FIELDS) <= params.keys():
+            raise SitlPlanBlocked("return_settling_parameters_required", node_id=node,
+                                  missing=sorted(set(RETURN_SETTLING_FIELDS) - params.keys()))
+        if (set(params) != set(AXES) | set(RETURN_SETTLING_FIELDS)
+                or not 0.05 <= params["arrival_tolerance_m"]
+                <= min(landing_tolerance, limits["landing_completion_max_3d_error_m"])
+                or not 2 <= params["hold_s"] <= 30
+                or not 0 < params["max_horizontal_mps"] <= 0.15
+                or not 0 < params["max_vertical_mps"] <= 0.10):
+            raise SitlPlanBlocked("invalid_return_settling_parameters", node_id=node)
+        if any(set(step["params"]) & set(RETURN_SPEED_FIELDS) for step in normalized[:-2]):
+            raise SitlPlanBlocked("return_settling_only_before_land", node_id=node)
+        result[node] = {"start": pad,
                         "task_id": require_id(row.get("task_id"), "task_id"),
                         "tolerance": tolerance, "landing_tolerance": landing_tolerance, "steps": normalized}
     return result
@@ -252,3 +275,19 @@ def check_approved_schedule(plan: dict, routes: dict[str, dict]) -> None:
             "action_type", "params", "waypoint_id", "waypoint_role") if key in step})
     if list(schedule) != list(routes) or any(steps != routes[node]["steps"] for node, steps in schedule.items()):
         raise SitlPlanBlocked("plan_not_approved_by_simulation")
+
+
+def bind_approved_return_parameters(plan: dict, routes: dict[str, dict]) -> dict:
+    """Require exact plan identity before copying Simulation-owned limits."""
+    coordinates_only = deepcopy(routes)
+    for row in coordinates_only.values():
+        for key in RETURN_SETTLING_FIELDS:
+            row["steps"][-2]["params"].pop(key)
+    check_approved_schedule(plan, coordinates_only)
+    bound = deepcopy(plan)
+    for i, step in enumerate(bound["steps"]):
+        if step["action_type"] == "land":
+            approved = routes[step["node_id"]]["steps"][-2]["params"]
+            bound["steps"][i - 1]["params"].update({key: approved[key] for key in RETURN_SETTLING_FIELDS})
+    check_approved_schedule(bound, routes)
+    return bound

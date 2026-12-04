@@ -11,9 +11,29 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 from uav_runtime.adapters.mavlink_backend_config import MavlinkBackendConfig
+
+
+class LocalNedSample(NamedTuple):
+    sequence: int
+    north: float
+    east: float
+    down: float
+    received_monotonic: float
+    timestamp: str
+    velocity_ned_mps: tuple[float, float, float] | None = None
+
+
+def _ned_velocity(message: Any) -> tuple[float, float, float] | None:
+    values = tuple(getattr(message, axis, None) for axis in ("vx", "vy", "vz"))
+    try:
+        if all(type(value) in (int, float) and math.isfinite(value) for value in values):
+            return float(values[0]), float(values[1]), float(values[2])
+    except OverflowError:
+        pass
+    return None
 
 
 MAV_RESULT_NAMES = {
@@ -341,7 +361,7 @@ class MavlinkBackendSession:
     #: LOCAL_POSITION_NED 样本：(sequence, x_north, y_east, z_down, received_monotonic, received_timestamp)。
     #: 早期的实现只存了 z（起飞高度观测只需要垂直分量），但 goto 的位置到达判据
     #: 需要完整三维坐标，因此改为全量保留。
-    _local_positions: list[tuple[int, float, float, float, float, str]] = field(default_factory=list)
+    _local_positions: list[LocalNedSample] = field(default_factory=list)
     _armed_states: list[tuple[int, bool, float, str]] = field(default_factory=list)
     _landed_states: list[tuple[int, int, float, str]] = field(default_factory=list)
     _link_heartbeat_at: float | None = None
@@ -643,13 +663,14 @@ class MavlinkBackendSession:
                         self._last_heartbeat_mode = None
                     self._last_position_boot_ms = boot_ms
                 self._local_positions.append(
-                    (
+                    LocalNedSample(
                         sequence,
                         float(getattr(message, "x", 0.0)),
                         float(getattr(message, "y", 0.0)),
                         float(getattr(message, "z", 0.0)),
                         received_monotonic,
                         received_timestamp,
+                        _ned_velocity(message) if matched_source else None,
                     )
                 )
                 if len(self._local_positions) > 1024:
@@ -1226,6 +1247,8 @@ class MavlinkBackendSession:
         tolerance_m: float = 1.0,
         hold_s: float = 1.0,
         timeout_s: float = 60.0,
+        max_horizontal_mps: float | None = None,
+        max_vertical_mps: float | None = None,
         rate_hz: float = 10.0,
         # 收尾目标模式：AUTO + LOITER（自主定点悬停）。
         #
@@ -1335,6 +1358,8 @@ class MavlinkBackendSession:
                     north_m=target[0], east_m=target[1], down_m=target[2],
                     tolerance_m=tolerance, hold_s=hold_s, timeout_s=timeout_s,
                     after_sequence=arrival_start_sequence, cancel_event=cancel_event,
+                    **({"max_horizontal_mps": max_horizontal_mps, "max_vertical_mps": max_vertical_mps}
+                       if max_horizontal_mps is not None or max_vertical_mps is not None else {}),
                 )
                 cancelled = arrival.get("reason") == "cancelled"
                 failure_reason = None if arrival.get("observed") else str(arrival.get("reason"))
@@ -1388,6 +1413,12 @@ class MavlinkBackendSession:
                     "accepted_fallback": bool(safe_fallback),
                     "attempted": True,
                 }
+                if confirmed and (max_horizontal_mps is not None or max_vertical_mps is not None):
+                    # Samples received before/during mode change are not LAND
+                    # handoff evidence, even if newer than the GOTO verdict.
+                    with self._rx_condition:
+                        restored["position_cursor"] = self._rx_sequence
+                        restored["position_epoch"] = self._position_epoch
             except Exception as exc:  # noqa: BLE001
                 restored = {
                     "restored": False,
@@ -1412,7 +1443,7 @@ class MavlinkBackendSession:
         with self._rx_condition:
             if not self._local_positions:
                 return None
-            _, x, y, z, _received, _timestamp = self._local_positions[-1]
+            _, x, y, z, _received, _timestamp = self._local_positions[-1][:6]
         return (float(x), float(y), float(z))
 
     def telemetry_health_evidence(self) -> dict[str, Any]:
@@ -1461,10 +1492,13 @@ class MavlinkBackendSession:
         with self._rx_condition:
             if not self._local_positions:
                 return {"sample_timestamp": None, "stale": True, "local_position": {}}
-            sequence, x, y, z, received, timestamp = self._local_positions[-1]
+            sample = self._local_positions[-1]
+            sequence, x, y, z, received, timestamp = sample[:6]
             age = max(0.0, time.monotonic() - received)
             return {"sample_timestamp": timestamp, "stale": age > 2.0, "position_age_ms": int(age * 1000),
                     "position_sequence": sequence, "position_epoch": self._position_epoch,
+                    "velocity_ned_mps": (getattr(sample, "velocity_ned_mps", None)
+                                         if sequence == self._link_position_sequence else None),
                     "local_position": {"x_m": x, "y_m": y, "z_down_m": z, "altitude_m": -z}}
 
     def land(self, *, timeout_s: float) -> dict[str, Any]:
@@ -1508,7 +1542,7 @@ class MavlinkBackendSession:
                     break
                 fresh = [
                     (sequence, z)
-                    for sequence, _x, _y, z, _received, _timestamp in self._local_positions
+                    for sequence, _x, _y, z, _received, _timestamp in (row[:6] for row in self._local_positions)
                     if sequence > seen_sequence
                 ]
                 for sequence, z in fresh:
@@ -1568,7 +1602,7 @@ class MavlinkBackendSession:
                     cancelled = True
                     break
                 fresh = [row for row in self._local_positions if row[0] > seen_sequence]
-                for sequence, _x, _y, z, received_at, received_timestamp in fresh:
+                for sequence, _x, _y, z, received_at, received_timestamp in (row[:6] for row in fresh):
                     seen_sequence = max(seen_sequence, sequence)
                     altitude = ned_down_z_to_altitude_m(z)
                     samples.append(altitude)
@@ -1684,7 +1718,7 @@ class MavlinkBackendSession:
                         if landed != 1:
                             stable_samples, stable_since = 0, None
                     else:
-                        position_seq, north, east, down, received, position_stamp = row
+                        position_seq, north, east, down, received, position_stamp = row[:6]
                         position = {"north": north, "east": east, "down": down}
                         scene = {axis: position[axis] + translation_scene_ned_m[axis] for axis in position}
                         finite = all(math.isfinite(v) for v in scene.values())
@@ -1786,7 +1820,7 @@ class MavlinkBackendSession:
                         landed_sequence = sequence
                         landed_timestamp = received_timestamp
                         landed_received_at = received_at
-                for sequence, north, east, down, received_at, received_timestamp in self._local_positions:
+                for sequence, north, east, down, received_at, received_timestamp in (row[:6] for row in self._local_positions):
                     if sequence > after_sequence and (position_sequence is None or sequence > position_sequence):
                         position = {"north": north, "east": east, "down": down}
                         position_sequence = sequence
@@ -1996,7 +2030,7 @@ class MavlinkBackendSession:
             with self._rx_condition:
                 fresh = [row for row in self._local_positions if row[0] > start_sequence]
             if fresh:
-                _, x, y, z, received_monotonic, _ = fresh[-1]
+                _, x, y, z, received_monotonic, _ = fresh[-1][:6]
                 samples = len(fresh)
                 if reference is None:
                     # 切换后第一个样本 = 切换那一刻的位置。**不跳过任何样本**：
@@ -2186,7 +2220,7 @@ class MavlinkBackendSession:
                 })
             with self._rx_condition:
                 fresh = [row for row in self._local_positions if row[0] > last_sample_sequence]
-            for sequence, x, y, z, received_at, _ in fresh:
+            for sequence, x, y, z, received_at, _ in (row[:6] for row in fresh):
                 samples += 1
                 distance = math.hypot(float(x) - home_local_north_m, float(y) - home_local_east_m)
                 last_down = float(z)
@@ -2266,17 +2300,25 @@ class MavlinkBackendSession:
         timeout_s: float,
         after_sequence: int | None = None,
         cancel_event: threading.Event | None = None,
+        max_horizontal_mps: float | None = None,
+        max_vertical_mps: float | None = None,
     ) -> dict[str, Any]:
         """等待载具**持续**处在目标点容差内，返回到达证据。
 
         为什么要求"持续"而不是"某一刻在容差内"：载具在接近目标时会过冲并来回
-        摆动，单次采样落在容差内不代表已经稳定悬停在目标点。要求连续 hold_s
-        秒说明控制器已经收敛。
+        摆动，单次采样落在容差内不代表已经稳定悬停在目标点。位置保持不能证明速度；
+        正式 SITL 返台显式启用同帧速度和连续样本判据。
 
         只用**新增**的样本（sequence 大于起点），避免把飞向目标途中的旧位置
         误当成到达。
         """
         start_sequence = self.local_position_cursor() if after_sequence is None else int(after_sequence)
+        if max_horizontal_mps is not None or max_vertical_mps is not None:
+            return self._observe_settled_arrival(
+                target=(north_m, east_m, down_m), tolerance_m=tolerance_m, hold_s=hold_s,
+                timeout_s=timeout_s, start_sequence=start_sequence, cancel_event=cancel_event,
+                max_horizontal_mps=max_horizontal_mps, max_vertical_mps=max_vertical_mps,
+            )
         deadline = time.monotonic() + max(timeout_s, 0.1)
         hold_s = max(float(hold_s), 0.0)
         tolerance = max(float(tolerance_m), 0.0)
@@ -2299,7 +2341,7 @@ class MavlinkBackendSession:
                 matched_sequence = self._link_position_sequence
                 position_epoch = self._position_epoch
             if fresh:
-                sequence, x, y, z, received_monotonic, timestamp = fresh[-1]
+                sequence, x, y, z, received_monotonic, timestamp = fresh[-1][:6]
                 samples = len(fresh)
                 # 三维欧氏距离。三个分量都要算 —— 只比高度会把"高度对了但水平
                 # 还差很远"误判为到达。
@@ -2348,6 +2390,76 @@ class MavlinkBackendSession:
         # 留证据给 classify_incomplete —— 与 hold_position / return_home 一致。
         self._record_completion_evidence(timed_out)
         return timed_out
+
+    def _observe_settled_arrival(
+        self, *, target: tuple[float, float, float], tolerance_m: float, hold_s: float,
+        timeout_s: float, start_sequence: int, cancel_event: threading.Event | None,
+        max_horizontal_mps: float | None, max_vertical_mps: float | None,
+    ) -> dict[str, Any]:
+        """Use every post-command RX sample, with no interpolation across gaps."""
+        if not all(type(v) in (int, float) and math.isfinite(v) and v > 0
+                   for v in (max_horizontal_mps, max_vertical_mps, tolerance_m, hold_s)):
+            return {"observed": False, "reason": "invalid_arrival_settling_limits"}
+        speed_limits = {"horizontal": max_horizontal_mps, "vertical": max_vertical_mps}
+        deadline = time.monotonic() + max(timeout_s, 0.1)
+        with self._rx_condition:
+            epoch = self._position_epoch
+        cursor = start_sequence
+        since = previous_time = None
+        error = minimum = speed = None
+        samples = 0
+        reason = "arrival_timeout"
+        while time.monotonic() < deadline:
+            if cancel_event is not None and cancel_event.is_set():
+                reason = "cancelled"
+                break
+            with self._rx_condition:
+                if self._position_epoch != epoch:
+                    reason = "local_origin_changed"
+                    break
+                fresh = [row for row in self._local_positions if row[0] > cursor]
+                matched = self._link_position_sequence
+            for row in fresh:
+                cursor, x, y, z, received, stamp = row[:6]
+                samples += 1
+                if previous_time is not None and not 0 < received - previous_time <= 0.5:
+                    since = None
+                previous_time = received
+                error = math.dist((x, y, z), target)
+                if math.isfinite(error):
+                    minimum = min(minimum, error) if minimum is not None else error
+                velocity = getattr(row, "velocity_ned_mps", None)
+                speed = ({"horizontal": math.hypot(*velocity[:2]), "vertical": abs(velocity[2])}
+                         if velocity is not None else None)
+                if (not error <= tolerance_m or speed is None
+                        or not all(speed[key] <= speed_limits[key] for key in speed_limits)):
+                    since = None
+                    continue
+                since = received if since is None else since
+                if (received - since >= hold_s and cursor == matched
+                        and 0 <= time.monotonic() - received <= 0.5):
+                    with self._rx_condition:
+                        if (self._position_epoch != epoch or not self._local_positions
+                                or self._local_positions[-1][0] != cursor):
+                            continue
+                    return {
+                        "observed": True, "reason": "settled_within_position_and_speed_tolerance",
+                        "settled": True, "samples": samples, "last_error_m": error, "min_error_m": minimum,
+                        "target_error_m": tolerance_m, "hold_s": received - since, "start_sequence": start_sequence,
+                        "speed_mps": speed, "max_speed_mps": speed_limits,
+                        "position_sample": {"north": x, "east": y, "down": z, "sequence": cursor,
+                                            "position_epoch": epoch, "sample_timestamp": stamp,
+                                            "velocity_ned_mps": velocity},
+                    }
+            if not self.connected and self.last_receive_error:
+                reason = "receive_loop_failed"
+                break
+            time.sleep(0.02)
+        evidence = {"observed": False, "reason": reason, "settled": False, "samples": samples,
+                    "last_error_m": error, "min_error_m": minimum, "start_sequence": start_sequence,
+                    "target_error_m": tolerance_m, "speed_mps": speed, "max_speed_mps": speed_limits}
+        self._record_completion_evidence(evidence)
+        return evidence
 
     def local_position_cursor(self) -> int:
         """Return the RX sequence after which a new observation may consume samples."""
