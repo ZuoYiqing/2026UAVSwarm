@@ -326,7 +326,13 @@ def test_approved_single_vehicle_trial_only_dispatches_uav01(session):
     assert entry["speed_mps"] == {"horizontal": 0.0, "vertical": 0.0}
     renewal = entry["landing_calibration"]
     assert renewal["remaining_ms"] >= renewal["required_remaining_ms"] == 56000
-    assert renewal["capture_window"]["finished_at"] <= renewal["source_timestamp"] <= entry["sample_timestamp"]
+    # 2026-12-06: 标定 TTL 从 60 s 提到 300 s 之后，悬停窗口内不再强制出现新
+    # 续期。拿到新续期时校验采集窗口覆盖悬停；未拿到时要求用的仍是返台那一份
+    # 标定（身份已由 calibration_matches_action_reference 核对）。
+    if renewal["renewed_during_hover"]:
+        assert renewal["capture_window"]["finished_at"] <= renewal["source_timestamp"] <= entry["sample_timestamp"]
+    else:
+        assert renewal["same_as_handoff"] is True
     assert run["step_outcomes"][-1]["evidence"]["sitl_calibration_at_takeoff"]["segment_id"] == (
         landing["calibration_at_completion"]["segment_id"])
     assert landing["calibration_at_completion"]["remaining_ms"] > 0
@@ -774,8 +780,6 @@ def test_unconfigured_route_and_untrusted_connection_are_not_demo(session, monke
     ("speed", "landing_entry_not_settled"),
     ("missing_speed", "landing_entry_not_settled"),
     ("nan_speed", "landing_entry_not_settled"),
-    ("no_renewal", "landing_calibration_renewal_unavailable"),
-    ("capture_before_hover", "landing_calibration_renewal_unavailable"),
     ("peer_drift", "launch_position_outside_approval"),
 ])
 def test_landing_entry_uses_tighter_approved_evidence(session, monkeypatch, failure, reason):
@@ -818,6 +822,59 @@ def test_landing_entry_uses_tighter_approved_evidence(session, monkeypatch, fail
     assert session.registry.get_vehicle("UAV-02").session.calls == ["takeoff", "goto", "hold", "goto"]
     assert session.registry.get_vehicle("UAV-01").session.calls == []
     assert run["waypoints_reached"] == 0
+
+
+def test_landing_accepts_valid_calibration_without_hover_renewal(session, monkeypatch):
+    """2026-12-06: TTL=300 s 后，LAND 不再要求悬停窗口内出现新续期。
+
+    标定内容是静态平移量，安全边界由 local_origin_id 绑定（身份一变立即失效）
+    与 remaining_ms 预算（要覆盖下降和落地）共同保证；"采集窗口覆盖悬停"只是
+    额外的强证据，不是必要条件。
+
+    为什么必须放宽：真实单机试验里续期成功率很低，20 s 悬停窗口内几乎撞不上，
+    旧规则让每一次 LAND 都以 landing_calibration_renewal_unavailable 结束 ——
+    即使当时的标定还有 4 分钟有效期。
+    """
+    _, view = preview()
+
+    def stall_final_goto(backend, **kwargs):
+        result = session.goto_adapter(backend, **kwargs)
+        if kwargs["scene_north_m"] == 0:
+            backend.session.fake_stall = True
+        return result
+
+    monkeypatch.setattr(routes.Px4SitlBackend, "execute_goto_action", stall_final_goto)
+    _, run = execute(view)
+    assert run["result"] == "completed", run
+    entry = run["step_outcomes"][-1]["evidence"]["sitl_landing"]["entry"]
+    renewal = entry["landing_calibration"]
+    assert renewal["renewed_during_hover"] is False
+    assert renewal["same_as_handoff"] is True
+    assert renewal["remaining_ms"] >= renewal["required_remaining_ms"] == 56000
+
+
+def test_landing_rejects_calibration_without_enough_remaining_budget(session, monkeypatch):
+    """安全网保留：标定剩余预算不足以覆盖下降和落地时必须拒绝。
+
+    TTL 变长不等于可以无限旧 —— required_remaining_ms（56000 ms）仍是硬条件。
+    """
+    _, view = preview()
+
+    def starve_budget(backend, **kwargs):
+        result = session.goto_adapter(backend, **kwargs)
+        if kwargs["scene_north_m"] == 0:
+            backend.session.fake_stall = True
+            node = f"UAV-0{backend.session.config.target_system}"
+            calibration, status = session.store.coordinate_calibration(node)
+            assert status == "calibrated"
+            # 把声明 TTL 压到 56000：扣掉已用的 age 之后必然低于 required 预算。
+            session.store.update_coordinate_calibration({**calibration, "valid_for_ms": 56000})
+        return result
+
+    monkeypatch.setattr(routes.Px4SitlBackend, "execute_goto_action", starve_budget)
+    _, run = execute(view)
+    assert run["result"] == "failed", run
+    assert run["failure_reason"] == "landing_calibration_renewal_unavailable", run
 
 
 @pytest.mark.parametrize("failure", ["off_pad", "not_disarmed", "short_window", "old_sample"])

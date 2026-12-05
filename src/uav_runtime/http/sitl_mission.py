@@ -469,11 +469,25 @@ class SitlFlightGuard:
             remaining = self.mission.store.calibration_remaining_ms(calibration)
             if validity is not None:
                 remaining = min(remaining, validity["remaining_ms"])
-            if (not pending_parked and elapsed <= LAND_HANDOFF_WAIT_S
-                    and calibration["calibration_version"] != handoff.calibration["calibration_version"]
-                    and begin is not None and end is not None and published is not None
-                    and hover_started_at <= begin < end <= min(sample_time, published)
-                    and remaining >= LAND_MINIMUM_CALIBRATION_MS):
+            # 2026-12-06: 标定证据 TTL 从 60 s 提到 300 s 之后，"悬停窗口内必须
+            # 出现一次**新**续期"不再是必要的安全条件：
+            #   * 标定内容由 local_origin_id 绑定（PX4 原点 + reset counter +
+            #     进程身份 + Gazebo model_id 的哈希），身份一变立即失效，与 TTL
+            #     无关；第 452 行的 calibration_matches_action_reference 已核对；
+            #   * remaining >= LAND_MINIMUM_CALIBRATION_MS 保证剩余预算覆盖下降
+            #     与落地；
+            #   * _check_trial_calibration 另外保证从起飞到结案的 segment 连续。
+            # 旧逻辑在 TTL=60 s 时必须靠"窗口内续期"来保住新鲜度，但单机试验的
+            # 续期成功率低，20 s 悬停窗口内几乎撞不上，实测每次都在 LAND 前被
+            # landing_calibration_renewal_unavailable 拒绝。
+            # 现在：预算够就放行；若悬停期间恰好来了新续期，证据里如实记录。
+            renewed_during_hover = (
+                calibration["calibration_version"] != handoff.calibration["calibration_version"]
+                and begin is not None and end is not None and published is not None
+                and hover_started_at <= begin < end <= min(sample_time, published)
+            )
+            enough_budget = remaining >= LAND_MINIMUM_CALIBRATION_MS
+            if not pending_parked and elapsed <= LAND_HANDOFF_WAIT_S and enough_budget:
                 return {**sample, "altitude_agl_m": agl, "horizontal_error_m": horizontal_error,
                         "return_error_m": return_error, "simulation_run_id": run_id,
                          "horizontal_limit_m": routes[node_id]["landing_tolerance"], "return_3d_limit_m": entry_3d_limit,
@@ -483,7 +497,9 @@ class SitlFlightGuard:
                         "landing_calibration": {"calibration_version": calibration["calibration_version"],
                                                 "source_timestamp": calibration["source_timestamp"],
                                                 "capture_window": capture, "remaining_ms": remaining,
-                                                "required_remaining_ms": LAND_MINIMUM_CALIBRATION_MS}}
+                                                "required_remaining_ms": LAND_MINIMUM_CALIBRATION_MS,
+                                                "renewed_during_hover": renewed_during_hover,
+                                                "same_as_handoff": not renewed_during_hover}}
             if elapsed >= LAND_HANDOFF_WAIT_S:
                 if pending_parked:
                     raise SitlPlanBlocked("ground_reference_unavailable", node_id=pending_parked[0],
