@@ -1699,7 +1699,7 @@ function planningPage() {
         ${panel("任务输入", `<div class="field"><label for="template-plan-objective">任务目标</label>
           <textarea rows="4" id="template-plan-objective" data-template-plan-objective placeholder="输入或粘贴任务书"${inputsDisabled}>${esc(objective)}</textarea></div>
           <div class="planning-actions">
-            <button class="button" id="template-plan-example" type="button" onclick="useTemplatePlanExample()"${inputsDisabled}>填入巡检示例</button>
+            <button class="button" id="template-plan-example" type="button" onclick="useTemplatePlanExample()"${inputsDisabled}>${lightweight ? "填入青岚市示例" : "填入巡检示例"}</button>
             <button class="button primary" id="template-plan-submit" type="button" onclick="generateRequest()"${inputsDisabled}>${templatePlanButtonLabel()}</button>
             <button class="button" id="lightweight-simulation-submit" type="button" title="使用青岚市只读预览" onclick="generateRequest(undefined, true)"${inputsDisabled}>${lightweight && inFlight ? "识别中…" : "轻量仿真执行"}</button>
             ${lightweight ? '<button class="button" type="button" onclick="exitLightweightSimulation()">退出轻量仿真</button>' : ""}
@@ -1943,7 +1943,7 @@ function setTemplatePlanObjective(value) {
 }
 
 function useTemplatePlanExample() {
-  setTemplatePlanObjective("巡检东北视觉标记");
+  setTemplatePlanObjective(state.lightweightSimulation ? "先巡检测控塔，再核对滨河体育场。" : "巡检东北视觉标记");
 }
 
 function readSitlPreview(reply) {

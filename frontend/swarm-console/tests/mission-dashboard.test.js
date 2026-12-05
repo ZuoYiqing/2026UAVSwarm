@@ -642,8 +642,14 @@ test("lightweight mode forwards the ordered Runtime binding only after the curre
   assert.match(h.run("planningPage()"), /青岚河只能作为定位参照/);
   assert.doesNotMatch(h.run("planningPage()"), /Runtime 模板大纲|预览三机分工/);
   assert.equal(h.run("state.lightweightSimulation.payload"), null);
+  assert.match(h.run("planningPage()"), /填入青岚市示例/);
+  h.run("useTemplatePlanExample()");
+  assert.equal(h.run("state.templatePlan.objective"), "先巡检测控塔，再核对滨河体育场。");
   h.run('exitLightweightSimulation()');
   assert.match(h.run("planningPage()"), /预览三机分工/);
+  assert.match(h.run("planningPage()"), /填入巡检示例/);
+  h.run("useTemplatePlanExample()");
+  assert.equal(h.run("state.templatePlan.objective"), "巡检东北视觉标记");
 });
 
 test("lightweight playback refuses mismatched authorization, target roles, order, or mission type", () => {
