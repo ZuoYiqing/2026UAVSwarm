@@ -109,7 +109,7 @@ curl --noproxy '*' -fsS -H 'Content-Type: application/json' \
 
 ## 第二轮 UAV-01 联验
 
-第二轮批准使用同一个算法候选、地图、世界与路径。UAV-01 的最终返台 GOTO 使用 `0.15 m` 停稳半径。水平速度上限 `0.15 m/s`、垂直速度绝对值上限 `0.10 m/s`、连续 `2 s` 保持。Mode 恢复后，LAND 入口仍单独复核水平与三维误差各 ≤ `0.30 m`，实际落台三维误差仍须 ≤ `0.40 m`。历史两次切换漂移约 `0.095 m`，收紧返台半径是待实飞验证的余量。轨迹、机间净距预算、落地与上锁条件沿用 v2。[第二轮批准](fixtures/sitl_three_stations_v1/simulation-safety-approval-uav01-round2.json)
+第二轮批准使用同一个算法候选、地图、世界与路径。UAV-01 的最终返台 GOTO 使用 `0.15 m` 停稳半径。水平速度上限 `0.15 m/s`、垂直速度绝对值上限 `0.10 m/s`、连续 `2 s` 保持。恢复到 `AUTO_LOITER` 后，LAND 入口仍单独复核水平与三维误差各 ≤ `0.30 m`，实际落台三维误差仍须 ≤ `0.40 m`。历史两次切换漂移约 `0.095 m`，收紧返台半径是待实飞验证的余量。轨迹、机间净距预算、落地与上锁条件沿用 v2。[第二轮批准](fixtures/sitl_three_stations_v1/simulation-safety-approval-uav01-round2.json)
 
 在联验 checkout 根目录校验和导出。Runtime 须支持 `live_conditions.landing_entry_max_return_3d_error_m`，并以 `--sitl-single-vehicle-trial UAV-01` 启动。算法和 Runtime 使用同一导出文件，观察器选择同一个第二轮批准。v2 原件继续通过 `--revision 2` 导出。
 
@@ -133,7 +133,7 @@ python3 -B simulation/px4_gazebo/scripts/observe_sitl_gazebo_poses.py \
 联验仅接受同一个 run 中的三项证据。
 
 - UAV-01 五步全部通过，返台与 LAND 入口分别符合上述判据。
-- UAV-01 的标定从起飞覆盖至 LAND 结案，期间没有 `ground_reference_unavailable`。保存同一 run 的逐机发布时间、悬停采样起止和结案时的标定状态。
+- UAV-01 的标定从起飞覆盖至 LAND 结案，期间没有 `ground_reference_unavailable`。保存同一 run 各机已发布样本的源时间、悬停采样起止和结案时的标定状态。
 - 独立 `gazebo-poses.jsonl` 从起飞前连续覆盖到 LAND 后。至少 3 个接地后样本跨越 0.5 秒，Z 对地误差 ≤ 0.30 m、台心三维误差 ≤ 0.40 m，并与 Runtime 的落地上锁状态对账。另两架保持停泊。仅记录单机 `1/1`。
 
 ### 单独预检观察器

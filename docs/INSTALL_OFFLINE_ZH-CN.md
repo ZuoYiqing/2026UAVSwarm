@@ -452,15 +452,15 @@ UAV_SIM_NO_AUTOCALIB=1 bash simulation/px4_gazebo/scripts/start_three_uav.sh \
   --headless --config simulation/px4_gazebo/config/three_uav_mono_cam_sitl.json
 ```
 
-**期望：** 命令跑完后，三个端口都绑上：
+Harness 启动后，先核对三架 PX4 的本地端口。Runtime 在第 5 步接管接收端口 14540–14542。
 
 ```bash
-for p in 14540 14541 14542; do
-  ss -uln | grep -q "127.0.0.1:$p" && echo "$p OK" || echo "$p 未绑定"
+for p in 14580 14581 14582; do
+  ss -Huln | grep -q ":$p[[:space:]]" && echo "$p OK" || echo "$p 未绑定"
 done
 ```
 
-**三个都 OK 才能继续。** 任何一个未绑定 → 检查 RTF（见 7.6）。
+三个 PX4 端口均出现后继续。若有缺失，检查 Harness 的启动日志和 RTF（见 7.6）。
 
 ### 第 2 步：拿 run_id
 
@@ -500,8 +500,10 @@ PYTHONPATH=src python3 -B -m uavswarm_llm_lab.sitl_three_stations_http \
 
 ```bash
 cd "$REPO"
+export UAV_RUNTIME_VEHICLE_CONFIG="$REPO/config/vehicles.sitl.json"
 PYTHONPATH="$REPO/src" UAV_RUNTIME_TELEMETRY_ENABLED=1 \
 python3 -B -m uav_runtime.http.server \
+  --vehicle-config "$UAV_RUNTIME_VEHICLE_CONFIG" \
   --run-id "$RUN" \
   --sitl-planner-url http://127.0.0.1:18766/api/algorithm/sitl-preview \
   --sitl-safety-file /tmp/approval-v2.json \
