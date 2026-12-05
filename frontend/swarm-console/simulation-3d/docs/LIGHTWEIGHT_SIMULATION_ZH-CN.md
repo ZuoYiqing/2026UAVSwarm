@@ -38,3 +38,40 @@
 ## 验证
 
 在三维子应用目录执行 `npm test`、`npm run build`、`node tests/lightweight-browser.mjs`。浏览器探针拦截所有请求并核对同一青岚市画布、既有图标、有序城市地标、跨场景拒绝、零执行请求和自动 LIVE 切换；不启动服务，也不代表实际模型推理或 SITL 验收。
+
+## 联验准备
+
+**先验包，再验回放。** 固定同一个发布提交；记录主控台和三维包来源。在主控台打开轻量入口后，用 Chrome 开发者工具的 Network 禁用缓存并重新加载，找出 iframe 从 5179 实际请求的入口 `assets/index-*.js`。名称须与发布包 `dist/index.html` 引用一致，再比较 HTTP 响应与同一发布包的 SHA-256。下列 PowerShell 命令在三维子应用目录运行，`$entry` 用 Network 实际请求的路径替换（不含开头的 `/` 和查询串）：
+
+```powershell
+$entry = 'assets/index-<实际文件名>.js'
+$expected = (Get-FileHash -LiteralPath (Join-Path 'dist' $entry) -Algorithm SHA256 -ErrorAction Stop).Hash
+$served = New-TemporaryFile
+try {
+    Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:5179/$entry" -OutFile $served.FullName -ErrorAction Stop
+    $actual = (Get-FileHash -LiteralPath $served.FullName -Algorithm SHA256).Hash
+    if ($actual -ne $expected) { throw "5179 bundle mismatch: expected $expected, got $actual" }
+    $actual
+} finally {
+    Remove-Item -LiteralPath $served.FullName
+}
+```
+
+入口文件名或指纹不一致时，先检查 5179 的服务目录与缓存，不解释为动画故障。当前主控台已用 `mode: "lightweight"` 判定入口兼容，三维接收时另校验场景、地图和目录；本轮不增加就绪消息字段。
+
+**隔离计时检查。** 用发布包（默认 `dist/`；可用 `UAVSWARM_TWIN_DIST` 指定另一静态包）运行下列命令。不启动本地 HTTP 服务，父页是测试夹具，Playwright 不快进时钟。两组分别留存 `wall-clock.json` 和画布截图；以实际 WebGL 渲染器为准，不能仅从启动标志判断软硬件渲染。
+
+```powershell
+$evidence = Join-Path ([IO.Path]::GetTempPath()) ('uavswarm-timing-' + [guid]::NewGuid())
+$env:PLAYWRIGHT_CHANNEL = 'chrome'
+$env:PLAYWRIGHT_DISABLE_GPU = '0'
+$env:UAVSWARM_BROWSER_EVIDENCE_DIR = Join-Path $evidence 'default'
+node tests/lightweight-browser.mjs --wall-clock
+if ($LASTEXITCODE -ne 0) { throw 'Default rendering check failed' }
+$env:PLAYWRIGHT_DISABLE_GPU = '1'
+$env:UAVSWARM_BROWSER_EVIDENCE_DIR = Join-Path $evidence 'disable-gpu'
+node tests/lightweight-browser.mjs --wall-clock
+if ($LASTEXITCODE -ne 0) { throw 'Disable-GPU check failed' }
+```
+
+**主控台展示联验。** 在同一版主控台按本页三条话术验证正序、反序、参照拒绝；两条正例应保持青岚市原界面、现有 `MR-01`、回放计时和路线，负例不得移动或重放旧指令。保存构建指纹、回包来源、正反序截图、两次时间与位置样本和请求清单。确认 `execution_authorized=false`、无 `/api/plans/execute` 或 `/api/actions/*`、三维 iframe 无 API 请求。用归档回包测试时明确标注“回放”；独立 SITL 验收不使用这组证据计分。
