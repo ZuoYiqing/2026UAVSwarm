@@ -7,6 +7,7 @@ therefore poll it frequently without contending for a UDP receive socket.
 from __future__ import annotations
 
 import copy
+from dataclasses import dataclass
 import hashlib
 import json
 import math
@@ -40,6 +41,14 @@ _CALIBRATION_GEOMETRY_FIELDS = (
 _SIMULATION_CALIBRATION_SOURCES = {
     "gazebo_pose_and_px4_local_position", "gazebo_pose_and_px4_uorb_vehicle_local_position",
 }
+
+
+@dataclass(frozen=True)
+class _CalibrationValidity:
+    segment_id: int
+    started_at: str
+    source_time: float
+    deadline: float
 
 
 class ActionLifecycleError(ValueError):
@@ -168,6 +177,8 @@ class RuntimeStateStore:
         self._retired_simulation_runs: set[str] = set()
         self._ground_reference_binding: dict[str, Any] | None = None
         self._coordinate_calibrations: dict[str, dict[str, Any]] = {}
+        self._calibration_validity: dict[str, _CalibrationValidity] = {}
+        self._calibration_segment_id = 0
         self._calibration_geometry_generation = 0
         self._landing_sites: dict[str, dict[str, Any]] = {}
 
@@ -593,6 +604,10 @@ class RuntimeStateStore:
                         node: row for node, row in self._coordinate_calibrations.items()
                         if _calibration_run_id(row) == run_id
                     }
+                    self._calibration_validity = {
+                        node: window for node, window in self._calibration_validity.items()
+                        if node in self._coordinate_calibrations
+                    }
                 self._simulation_run_sample_time = sampled_at
             self._simulation_evidence = normalized
             self._simulation_evidence_received_at = self._monotonic()
@@ -605,12 +620,12 @@ class RuntimeStateStore:
             )
         return copy.deepcopy(normalized)
 
-    def _fresh_source_time(self, evidence: dict[str, Any]) -> float | None:
+    def _fresh_source_time(self, evidence: dict[str, Any], *, now: float | None = None) -> float | None:
         try:
             source = datetime.fromisoformat(evidence["source_timestamp"].replace("Z", "+00:00"))
             if source.tzinfo is not None:
                 sampled_at = source.timestamp()
-                age_ms = (self._clock() - sampled_at) * 1000
+                age_ms = ((self._clock() if now is None else now) - sampled_at) * 1000
                 if -100 <= age_ms <= evidence["valid_for_ms"]:
                     return sampled_at
         except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
@@ -757,11 +772,64 @@ class RuntimeStateStore:
                 self._calibration_geometry_generation += 1
                 generation = self._calibration_geometry_generation
             normalized["_geometry_generation"] = generation
+            if normalized["scene_id"] == "simple_recon_v0_1" and _calibration_run_id(normalized) is not None:
+                self._record_calibration_validity(node_id, normalized, previous)
+            else:
+                self._calibration_validity.pop(node_id, None)
             self._coordinate_calibrations[node_id] = normalized
         public = copy.deepcopy(normalized)
         public.pop("received_monotonic", None)
         public.pop("_geometry_generation", None)
         return public
+
+    def _record_calibration_validity(self, node: str, current: dict[str, Any],
+                                     previous: dict[str, Any] | None) -> None:
+        """Called under the state lock. An accepted sample cannot backfill a receipt-time gap."""
+        wall = self._clock()
+        now = self._monotonic()
+        source = self._fresh_source_time(current, now=wall)
+        life = current["valid_for_ms"] / 1000
+        if current["status"] != "calibrated" or source is None:
+            self._calibration_validity.pop(node, None)
+            return
+        deadline = min(current["received_monotonic"] + life, now + life - max(0.0, wall - source))
+        if deadline <= now:
+            self._calibration_validity.pop(node, None)
+            return
+        old = self._calibration_validity.get(node)
+        if (old is None or previous is None or previous.get("_geometry_generation") != current["_geometry_generation"]
+                or now >= old.deadline or self._fresh_source_time(previous, now=wall) is None
+                or source < old.source_time):
+            self._calibration_segment_id += 1
+            old = _CalibrationValidity(self._calibration_segment_id,
+                                       datetime.fromtimestamp(wall, tz=timezone.utc).isoformat(), source, deadline)
+        elif source == old.source_time:
+            deadline = min(old.deadline, deadline)  # Re-reading a sample cannot extend its validity.
+        self._calibration_validity[node] = _CalibrationValidity(old.segment_id, old.started_at, source, deadline)
+
+    def managed_calibration_validity(self, calibration: dict[str, Any]) -> dict[str, Any] | None:
+        """Current non-public continuity proof for a same-geometry managed SITL ground context."""
+        node = calibration["node_id"]
+        with self._lock:
+            current = self._coordinate_calibrations.get(node)
+            window = self._calibration_validity.get(node)
+            run_id = self._active_simulation_run
+            if (not run_id or current is None or window is None or _calibration_run_id(current) != run_id
+                    or calibration.get("_geometry_generation") != current["_geometry_generation"]):
+                return None
+            wall = self._clock()
+            source = self._fresh_source_time(current, now=wall)
+            if source is None:
+                return None
+            remaining = int(1000 * min(window.deadline - self._monotonic(),
+                                       current["valid_for_ms"] / 1000 - max(0.0, wall - source)))
+            if remaining <= 0:
+                return None
+            return {"segment_id": window.segment_id, "coverage_started_at": window.started_at,
+                    "simulation_run_id": run_id, "calibration_version": current["calibration_version"],
+                    "source_timestamp": current["source_timestamp"], "valid_for_ms": current["valid_for_ms"],
+                    "checked_at": datetime.fromtimestamp(wall, tz=timezone.utc).isoformat(),
+                    "remaining_ms": remaining}
 
     def calibration_matches_action_reference(self, captured: dict[str, Any], current: dict[str, Any]) -> bool:
         """Renewal can confirm the exact original geometry, never replace it mid-action."""

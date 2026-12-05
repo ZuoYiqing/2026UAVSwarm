@@ -23,8 +23,10 @@ from uav_runtime.http.preflight import check_peer_isolation
 from uav_runtime.http.schemas import LandRequest
 from uav_runtime.http.sitl_proposal import (
     AXES,
+    LANDING_ENTRY_3D_FIELD,
     NODE_IDS,
     PREVIEW_ID_PREFIX,
+    SINGLE_RETURN_TRIAL_SCENE_ID,
     SitlPlanBlocked,
     approved_routes,
     bind_approved_return_parameters,
@@ -151,6 +153,8 @@ class SitlMission:
         except (OSError, ValueError, RecursionError) as exc:
             raise SitlPlanBlocked("simulation_approval_invalid") from exc
         routes = approved_routes(manifest)
+        if LANDING_ENTRY_3D_FIELD in manifest["live_conditions"] and self.single_vehicle_trial != "UAV-01":
+            raise SitlPlanBlocked("sitl_single_vehicle_trial_required", node_id="UAV-01")
         if self.single_vehicle_trial is not None and (
             manifest["live_conditions"].get("single_vehicle_trial_node_id") != self.single_vehicle_trial
             or next(iter(routes)) != self.single_vehicle_trial
@@ -177,7 +181,8 @@ class SitlMission:
             raise SitlPlanBlocked("simulation_not_ready")
         return evidence["run_id"]
 
-    def _fleet(self, run_id: str, manifest: dict, routes: dict, *, airborne_node: str | None = None) -> list[dict]:
+    def _fleet(self, run_id: str, manifest: dict, routes: dict, *, airborne_node: str | None = None,
+               pending_parked_calibrations: list[str] | None = None) -> list[dict]:
         """Cached observations only; verify every parked vehicle, including earlier sorties."""
         nodes, reasons = check_peer_isolation(self.registry)
         if airborne_node is not None:
@@ -196,10 +201,16 @@ class SitlMission:
             elif state.get("landed_fresh") is not True or state.get("landed_state") != 1:
                 raise SitlPlanBlocked("fresh_landed_evidence_required", node_id=node_id)
             context = self.store.ground_landing_context(node_id)
+            ground = None
             if not context:
-                raise SitlPlanBlocked("ground_reference_unavailable", node_id=node_id)
-            calibration, ground = context
-            offset = calibration["translation_scene_ned_m"]
+                if pending_parked_calibrations is None or is_airborne:
+                    raise SitlPlanBlocked("ground_reference_unavailable", node_id=node_id)
+                calibration, status = self.store.coordinate_calibration(node_id)
+                if (not calibration or status not in {"stale", "calibrated"}
+                        or self.store.calibration_remaining_ms(calibration) > 0):
+                    raise SitlPlanBlocked("ground_reference_unavailable", node_id=node_id)
+            else:
+                calibration, ground = context
             reported = handle.session.local_position_evidence()
             identity = handle.session.telemetry_health_evidence()
             local = reported.get("local_position") or {}
@@ -210,9 +221,11 @@ class SitlMission:
             if (calibration.get("context", {}).get("run_id") != run_id
                     or calibration.get("scene_id") != manifest["scene_id"]
                     or calibration.get("map_version") != manifest["map_version"]
-                    or ground.get("world_sha256") != manifest["world_sha256"]
-                    or ground.get("world_sha256_scheme") != "sha256-lf-v1"
-                    or ground.get("surface_id") != limits["landing_surface_id"]
+                    or (context is None and calibration.get("world_sha256") is not None
+                        and calibration["world_sha256"] != manifest["world_sha256"])
+                    or (ground is not None and (ground.get("world_sha256") != manifest["world_sha256"]
+                        or ground.get("world_sha256_scheme") != "sha256-lf-v1"
+                        or ground.get("surface_id") != limits["landing_surface_id"]))
                     or reported.get("stale") is not False or not isinstance(reported.get("sample_timestamp"), str)
                     or type(age) not in (int, float) or not 0 <= age <= limits["max_pose_wall_time_gap_s"] * 1000
                     or type(sequence) is not int or type(epoch) is not int
@@ -223,6 +236,13 @@ class SitlMission:
                 raise SitlPlanBlocked("current_calibrated_position_required", node_id=node_id)
             raw = position({"north_m": local.get("x_m"), "east_m": local.get("y_m"),
                             "down_m": local.get("z_down_m")}, "local_position")
+            if context is None:
+                # Heartbeat, identity, landed/disarmed, local pose and epoch
+                # still have to pass. Never use this expired transform for pad checks.
+                assert pending_parked_calibrations is not None
+                pending_parked_calibrations.append(node_id)
+                continue
+            offset = calibration["translation_scene_ned_m"]
             point = {axis: raw[axis] + offset[direction] for axis, direction in zip(AXES, ("north", "east", "down"))}
             start = routes[node_id]["start"]
             if not is_airborne and math.dist(tuple(point.values()), tuple(start.values())) > routes[node_id]["tolerance"]:
@@ -344,15 +364,35 @@ class SitlFlightGuard:
         self._return_contexts: dict[str, tuple[dict, dict]] = {}
         self._returns: dict[str, ReturnHandoff] = {}
         self._landing_entries: dict[str, dict] = {}
+        self._trial = (mission.single_vehicle_trial == "UAV-01"
+                       and review.plan["scene_id"] == SINGLE_RETURN_TRIAL_SCENE_ID)
+        self._takeoff_calibration: dict | None = None
+
+    def _check_trial_calibration(self, node_id: str, *, at_takeoff: bool = False,
+                                 context: tuple[dict, dict] | None = None) -> dict:
+        context = context if context is not None else self.mission.store.ground_landing_context(node_id)
+        if context is None:
+            raise SitlPlanBlocked("ground_reference_unavailable", node_id=node_id)
+        proof = self.mission.store.managed_calibration_validity(context[0])
+        if (proof is None or proof["simulation_run_id"] != self.review.simulation_run_id
+                or (not at_takeoff and (self._takeoff_calibration is None
+                    or proof["segment_id"] != self._takeoff_calibration["segment_id"]))):
+            raise SitlPlanBlocked("sitl_calibration_continuity_broken", node_id=node_id,
+                                  takeoff_calibration=self._takeoff_calibration, current_calibration=proof)
+        return proof
 
     def before(self, step: Any) -> None:
         if step.action_type == "takeoff":
             self.mission.recheck(self.review, launch_node=step.node_id)
+            if self._trial:
+                self._takeoff_calibration = self._check_trial_calibration(step.node_id, at_takeoff=True)
             return
         if step.action_type == "land":
             self._landing_entries[step.node_id] = self._check_descent_entry(step.node_id)
             return
         manifest, _ = self.mission.guard_context(self.review)
+        if self._trial:
+            self._check_trial_calibration(step.node_id)
         if step.step_id == self._return_steps.get(step.node_id):
             context = self.mission.store.ground_landing_context(step.node_id)
             if context is None or context[1].get("world_sha256") != manifest["world_sha256"]:
@@ -365,10 +405,14 @@ class SitlFlightGuard:
         handoff = self._returns[node_id]
         started = self.mission.clock()
         hover_started_at = None
+        waited_for_parked = set()
         while True:
             manifest, routes = self.mission.guard_context(self.review)
             run_id = self.review.simulation_run_id
-            fleet = self.mission._fleet(run_id, manifest, routes, airborne_node=node_id)
+            pending_parked = []
+            fleet = self.mission._fleet(run_id, manifest, routes, airborne_node=node_id,
+                                       pending_parked_calibrations=pending_parked if self._trial else None)
+            waited_for_parked.update(pending_parked)
             sample = next(row["spatial"] for row in fleet if row["node_id"] == node_id)
             if sample["position_epoch"] != handoff.epoch:
                 raise SitlPlanBlocked("verified_return_sample_required", node_id=node_id)
@@ -391,10 +435,14 @@ class SitlFlightGuard:
             pad = routes[node_id]["start"]
             horizontal_error = math.hypot(point["north_m"] - pad["north_m"], point["east_m"] - pad["east_m"])
             return_error = math.dist(tuple(point[axis] for axis in AXES), tuple(limits[axis] for axis in AXES))
+            entry_3d_limit = (manifest["live_conditions"].get(LANDING_ENTRY_3D_FIELD, limits["arrival_tolerance_m"])
+                              if self._trial else limits["arrival_tolerance_m"])
             if (horizontal_error > routes[node_id]["landing_tolerance"]
-                    or return_error > limits["arrival_tolerance_m"]):
+                    or return_error > entry_3d_limit):
                 raise SitlPlanBlocked("landing_entry_position_drift", node_id=node_id,
-                                      horizontal_error_m=horizontal_error, return_error_m=return_error)
+                                      horizontal_error_m=horizontal_error, return_error_m=return_error,
+                                      horizontal_limit_m=routes[node_id]["landing_tolerance"],
+                                      return_3d_limit_m=entry_3d_limit)
             speed = _speed(sample.get("velocity_ned_mps"))
             if (speed is None or speed["horizontal"] > limits["max_horizontal_mps"]
                     or speed["vertical"] > limits["max_vertical_mps"]):
@@ -405,6 +453,7 @@ class SitlFlightGuard:
                     or not self.mission.store.calibration_matches_action_reference(handoff.calibration, ground_context[0])):
                 raise SitlPlanBlocked("ground_reference_changed_or_stale", node_id=node_id)
             calibration, ground = ground_context
+            validity = self._check_trial_calibration(node_id, context=ground_context) if self._trial else None
             agl = ground["ground_down_m"] - point["down_m"]
             lower, upper = manifest["live_conditions"]["landing_entry_altitude_agl_m"]
             if not lower <= agl <= upper:
@@ -418,25 +467,48 @@ class SitlFlightGuard:
             end = _timestamp(capture.get("finished_at")) if isinstance(capture, dict) else None
             published = _timestamp(calibration.get("source_timestamp"))
             remaining = self.mission.store.calibration_remaining_ms(calibration)
-            if (calibration["calibration_version"] != handoff.calibration["calibration_version"]
+            if validity is not None:
+                remaining = min(remaining, validity["remaining_ms"])
+            if (not pending_parked and elapsed <= LAND_HANDOFF_WAIT_S
+                    and calibration["calibration_version"] != handoff.calibration["calibration_version"]
                     and begin is not None and end is not None and published is not None
                     and hover_started_at <= begin < end <= min(sample_time, published)
                     and remaining >= LAND_MINIMUM_CALIBRATION_MS):
                 return {**sample, "altitude_agl_m": agl, "horizontal_error_m": horizontal_error,
                         "return_error_m": return_error, "simulation_run_id": run_id,
+                         "horizontal_limit_m": routes[node_id]["landing_tolerance"], "return_3d_limit_m": entry_3d_limit,
                         "speed_mps": speed, "post_restore_position_cursor": handoff.restored_cursor,
+                         **({"parked_peers_awaited": sorted(waited_for_parked),
+                             "handoff_wait_ms": round(elapsed * 1000)} if self._trial else {}),
                         "landing_calibration": {"calibration_version": calibration["calibration_version"],
                                                 "source_timestamp": calibration["source_timestamp"],
                                                 "capture_window": capture, "remaining_ms": remaining,
                                                 "required_remaining_ms": LAND_MINIMUM_CALIBRATION_MS}}
             if elapsed >= LAND_HANDOFF_WAIT_S:
+                if pending_parked:
+                    raise SitlPlanBlocked("ground_reference_unavailable", node_id=pending_parked[0],
+                                          pending_parked_node_ids=pending_parked, waited_ms=round(elapsed * 1000))
                 raise SitlPlanBlocked("landing_calibration_renewal_unavailable", node_id=node_id,
                                       remaining_ms=remaining, required_remaining_ms=LAND_MINIMUM_CALIBRATION_MS)
             self.mission.sleep(0.10)
 
     def after(self, step: Any, outcome: StepOutcome) -> StepOutcome:
+        if self._trial and step.action_type == "land":
+            # Keep evidence from the dispatch guard even if the adapter or
+            # the closing proof subsequently fails. This is not touchdown evidence.
+            outcome = replace(outcome, evidence={
+                **outcome.evidence,
+                "sitl_landing_entry": self._landing_entries[step.node_id],
+                "sitl_calibration_at_takeoff": self._takeoff_calibration,
+            })
         if not outcome.ok:
             return outcome
+        if self._trial and step.action_type != "land":
+            try:
+                self._check_trial_calibration(step.node_id)
+            except SitlPlanBlocked as exc:
+                return replace(outcome, ok=False, result="fail", failure_reason=exc.code,
+                               evidence={**outcome.evidence, **exc.detail})
         node_id, raw = step.node_id, outcome.raw
         if step.step_id == self._return_steps.get(node_id):
             arrival, calibration = raw.get("completion_evidence"), raw.get("arrival_calibration")
@@ -478,7 +550,8 @@ class SitlFlightGuard:
         try:
             proof = self._verify_landing(step, raw)
         except SitlPlanBlocked as exc:
-            return replace(outcome, ok=False, failure_reason=exc.code, evidence={**outcome.evidence, **exc.detail})
+            return replace(outcome, ok=False, result="fail" if self._trial else outcome.result,
+                           failure_reason=exc.code, evidence={**outcome.evidence, **exc.detail})
         return replace(outcome, evidence={**outcome.evidence, "sitl_landing": proof})
 
     def _verify_landing(self, step: Any, raw: dict) -> dict:
@@ -520,6 +593,7 @@ class SitlFlightGuard:
                                   position_error_m=error, vertical_error_m=vertical)
         # Also require every vehicle to be settled before recording the sortie as closed.
         self.mission._fleet(self.review.simulation_run_id, manifest, routes)
+        closing = self._check_trial_calibration(node_id) if self._trial else None
         return {"status": "verified", "simulation_run_id": self.review.simulation_run_id,
                 "scene_id": manifest["scene_id"], "map_version": manifest["map_version"],
                 "node_id": node_id, "position_m": proof_position, "position_error_m": error,
@@ -527,4 +601,5 @@ class SitlFlightGuard:
                 "position_epoch": observed["position_epoch"], "position_sequence": observed["position_sequence"],
                 "sample_timestamp": observed.get("position_sample_timestamp"),
                 "ground_stable_samples": observed["ground_stable_samples"],
-                "ground_stable_ms": observed["ground_stable_ms"], "entry": entry}
+                "ground_stable_ms": observed["ground_stable_ms"], "entry": entry,
+                **({"calibration_at_completion": closing} if closing is not None else {})}

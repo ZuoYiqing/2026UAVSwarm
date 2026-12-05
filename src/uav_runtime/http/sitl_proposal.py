@@ -12,6 +12,8 @@ from uav_runtime.http.schemas import GotoRequest, HoldPositionRequest, RequestVa
 PREVIEW_PATH = "/api/plans/preview"
 PREVIEW_ID_PREFIX = "sitl-preview-"
 NODE_IDS = frozenset({"UAV-01", "UAV-02", "UAV-03"})
+SINGLE_RETURN_TRIAL_SCENE_ID = "simple_recon_v0_1"
+LANDING_ENTRY_3D_FIELD = "landing_entry_max_return_3d_error_m"
 AXES = ("north_m", "east_m", "down_m")
 IDENTITY = (
     "snapshot_id", "simulation_run_id", "safety_evidence_id", "scene_id",
@@ -203,6 +205,14 @@ def approved_routes(manifest: Any) -> dict[str, dict]:
     ):
         if not 0 < finite_number(limits.get(field), field) <= cap:
             raise SitlPlanBlocked("simulation_approval_invalid", field=field)
+    trial_entry_3d = None
+    if LANDING_ENTRY_3D_FIELD in limits:
+        trial_entry_3d = finite_number(limits[LANDING_ENTRY_3D_FIELD], LANDING_ENTRY_3D_FIELD)
+        if (manifest["scene_id"] != SINGLE_RETURN_TRIAL_SCENE_ID
+                or limits.get("single_vehicle_trial_node_id") != "UAV-01"
+                or not 0 < trial_entry_3d <= min(limits["landing_entry_max_horizontal_error_m"],
+                                                  limits["landing_completion_max_3d_error_m"])):
+            raise SitlPlanBlocked("simulation_approval_invalid", field=LANDING_ENTRY_3D_FIELD)
     agl = limits.get("landing_entry_altitude_agl_m")
     min_samples = limits.get("landing_min_fresh_ground_pose_samples")
     if (not isinstance(agl, list) or len(agl) != 2
@@ -256,6 +266,9 @@ def approved_routes(manifest: Any) -> dict[str, dict]:
                 or not 2 <= params["hold_s"] <= 30
                 or not 0 < params["max_horizontal_mps"] <= 0.15
                 or not 0 < params["max_vertical_mps"] <= 0.10):
+            raise SitlPlanBlocked("invalid_return_settling_parameters", node_id=node)
+        if (trial_entry_3d is not None and node == "UAV-01"
+                and not params["arrival_tolerance_m"] <= trial_entry_3d <= landing_tolerance):
             raise SitlPlanBlocked("invalid_return_settling_parameters", node_id=node)
         if any(set(step["params"]) & set(RETURN_SPEED_FIELDS) for step in normalized[:-2]):
             raise SitlPlanBlocked("return_settling_only_before_land", node_id=node)
