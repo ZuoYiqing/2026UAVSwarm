@@ -294,6 +294,32 @@
 
       <div id="scene-error" class="scene-error" role="alert" hidden></div>
     </main>
-    <script type="module" src="/src/main.js"></script>
+    <template id="lightweight-template">
+      <main class="simulation-shell lightweight-shell">
+        <div id="cesium-container" aria-label="轻量仿真三维地图"></div>
+        <header class="scene-header">
+          <div class="scene-identity">
+            <span class="brand-mark" aria-hidden="true"></span>
+            <div><strong>轻量仿真</strong><span>示意回放 · 非 SITL</span></div>
+          </div>
+          <div class="lightweight-source" id="lightweight-source">未授权飞行</div>
+        </header>
+        <nav class="map-actions" aria-label="地图操作">
+          <button id="lightweight-home" type="button" aria-label="复位视角" title="复位视角"><i data-lucide="home"></i></button>
+          <button id="lightweight-zoom-in" type="button" aria-label="放大地图" title="放大地图"><i data-lucide="plus"></i></button>
+          <button id="lightweight-zoom-out" type="button" aria-label="缩小地图" title="缩小地图"><i data-lucide="minus"></i></button>
+        </nav>
+        <footer class="playback-bar lightweight-playback">
+          <button id="lightweight-play" type="button" aria-label="播放" title="播放" disabled>
+            <i data-lucide="play" data-play-icon="play"></i>
+            <i data-lucide="pause" data-play-icon="pause" hidden></i>
+            <i data-lucide="rotate-ccw" data-play-icon="replay" hidden></i>
+          </button>
+          <output id="lightweight-status" role="status">等待已绑定目标</output>
+          <progress id="lightweight-progress" aria-label="示意回放进度" value="0" max="1"></progress>
+        </footer>
+      </main>
+    </template>
+    <script type="module" src="/src/entry.js"></script>
   </body>
 </html>

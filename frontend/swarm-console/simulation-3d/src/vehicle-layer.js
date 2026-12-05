@@ -147,13 +147,14 @@ function orientationAt(position, vehicle) {
 }
 
 export class VehicleLayer {
-  constructor(viewer, positionToWorld) {
+  constructor(viewer, positionToWorld, { trackTrail = true } = {}) {
     this.viewer = viewer;
     this.positionToWorld = positionToWorld;
     this.records = new Map();
     this.entityToVehicle = new Map();
     this.selectedVehicleId = "";
-    this.routesVisible = true;
+    this.trackTrail = trackTrail;
+    this.routesVisible = trackTrail;
     this.labelsVisible = true;
     this.visible = true;
     this.dataStale = false;
@@ -195,10 +196,10 @@ export class VehicleLayer {
 
     if (!record) {
       // A last-known marker is not a live trail sample.
-      const trailPositions = freshPose && worldPosition ? [worldPosition.clone()] : [];
+      const trailPositions = this.trackTrail && freshPose && worldPosition ? [worldPosition.clone()] : [];
       const routeEntity = this.viewer.entities.add({
         id: `vehicle-route:${vehicle.id}`,
-        properties: { semantic: "telemetry_trail", vehicle_id: vehicle.id },
+        properties: { semantic: this.trackTrail ? "telemetry_trail" : "trail_disabled", vehicle_id: vehicle.id },
         show: this.visible && this.routesVisible,
         polyline: {
           positions: trailPositions,
@@ -266,7 +267,7 @@ export class VehicleLayer {
         record.entity.billboard.rotation = -CesiumMath.toRadians(
           vehicle.attitude.yawDeg,
         );
-        if (freshPose && (
+        if (this.trackTrail && freshPose && (
           !record.trailPositions.length || (timestampMs - record.lastTrailTimestampMs >= 450 &&
           Cartesian3.distance(
             record.trailPositions[record.trailPositions.length - 1],

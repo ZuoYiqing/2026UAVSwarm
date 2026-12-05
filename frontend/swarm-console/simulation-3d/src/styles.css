@@ -430,6 +430,44 @@ button:disabled {
   padding: 0 6px;
 }
 
+.lightweight-shell .lightweight-playback {
+  grid-template-columns: 38px minmax(0, 1fr) minmax(56px, 28%);
+}
+
+.lightweight-playback button {
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+
+.lightweight-playback svg {
+  width: 17px;
+  height: 17px;
+}
+
+.lightweight-playback output {
+  color: #e8f1f2;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.lightweight-playback progress {
+  width: 100%;
+  height: 6px;
+  accent-color: #efa050;
+}
+
+.lightweight-source {
+  max-width: 46%;
+  text-align: right;
+  color: #f5b84c;
+  font-size: 12px;
+}
+
+.lightweight-shell .scene-identity div span {
+  display: block;
+}
+
 .scene-error {
   position: absolute;
   z-index: 20;
