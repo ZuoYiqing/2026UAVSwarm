@@ -54,6 +54,16 @@ Runtime 启动时设置 `UAV_RUNTIME_DEMO_ENABLED=1` 并接入有可选载具的
 
 Runtime 支持时，主控台会读取 `/api/mission/progress` 和 `/api/demo/state`。显式启用 Runtime 演习后，可从首屏选中载具并发出 DEMO 注入或清除请求。注入分与实测分分别显示，模拟处置与分配记录标为 DEMO。默认 API 地址仍为 `http://127.0.0.1:8765/api`。
 
+## 青岚市轻量仿真
+
+启动 5178 主控台、5179 青岚市三维页面和独立的青岚市只读预览进程。在「任务规划」输入任务目标，点「轻量仿真执行」。主控台只向 `http://127.0.0.1:18767/api/planner/plan-mission` 提交原话。三维按青岚市回包的目标和顺序播放示意轨迹，并标注实际识别来源。目录不符或服务不可用时，规划页显示原因。需要澄清时，保留 Runtime 原追问。
+
+三维图标和航迹在浏览器本地生成。预览授权始终为 `false`。「返回任务规划」清除本次回放，「退出轻量仿真」恢复常规主控台视图。
+
+以「先巡检测控塔，再核对滨河体育场。」为例，城市预览返回两处地标后，原有 `MR-01` 在青岚市按顺序播放。普通「预览任务」和「预览三机分工」使用已配置的 LIVE Runtime。
+
+运行 `node tests/lightweight-simulation.browser.mjs` 可用归档回包验证两句反向顺序和「巡检青岚河」的参照拒绝。设置 `UAVSWARM_TWIN_DIST`、`UAVSWARM_LIGHTWEIGHT_CAPTURE_DIR` 和 `UAVSWARM_LIGHTWEIGHT_EVIDENCE_DIR`，分别指定三维构建、包含生产者 `report.json` 与原始回包的目录、证据输出目录。
+
 ## SITL 三机分区飞抵
 
 启动本轮隔离 SITL 与 Runtime 后，在「任务规划」输入任务原话，点「预览三机分工」。主控台展示算法给出的分工顺序、Runtime 有序步骤及拒绝原因。点「查看三维集群态势」可看计划航点。计划图层随预览到期清除，载具轨迹读取三维收到的遥测。

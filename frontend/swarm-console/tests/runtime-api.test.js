@@ -57,6 +57,30 @@ test("SITL mission preview sends only the original objective to Runtime", async 
   }
 });
 
+test("the city button uses only the isolated local preview and leaves ordinary Runtime requests configured", async () => {
+  const sent = [];
+  const runtime = loadApi(async (url, options) => {
+    sent.push({ url, method: options.method, redirect: options.redirect, body: JSON.parse(options.body) });
+    return response({ result: "blocked" });
+  });
+  try {
+    const objective = "先巡检测控塔，再核对滨河体育场。";
+    const live = "http://127.0.0.1:28765/api";
+    runtime.api.setConfiguredBaseUrl(live);
+    await runtime.api.previewQinglanCity(objective);
+    await runtime.api.planMission({ objective });
+    await runtime.api.sitlPlanPreview(objective);
+    assert.deepEqual(sent, [
+      { url: "http://127.0.0.1:18767/api/planner/plan-mission", method: "POST", redirect: "error", body: { objective } },
+      { url: live + "/planner/plan-mission", method: "POST", redirect: undefined, body: { objective } },
+      { url: live + "/plans/preview", method: "POST", redirect: undefined, body: { objective } },
+    ]);
+    assert.equal(runtime.api.getConfiguredBaseUrl(), live);
+  } finally {
+    runtime.restore();
+  }
+});
+
 test("SITL approval sends only the reviewed ticket and operator from the matching local Runtime", async () => {
   const sent = [];
   const runtime = loadApi(async (url, options) => {
