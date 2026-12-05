@@ -54,6 +54,14 @@ Runtime 启动时设置 `UAV_RUNTIME_DEMO_ENABLED=1` 并接入有可选载具的
 
 Runtime 支持时，主控台会读取 `/api/mission/progress` 和 `/api/demo/state`。显式启用 Runtime 演习后，可从首屏选中载具并发出 DEMO 注入或清除请求。注入分与实测分分别显示，模拟处置与分配记录标为 DEMO。默认 API 地址仍为 `http://127.0.0.1:8765/api`。
 
+## 任务规划中的轻量仿真
+
+启动主控台、Runtime 和支持轻量模式的 5179 三维页面。在「任务规划」输入任务目标，点「轻量仿真执行」。主控台将原话提交给 `/api/planner/plan-mission`。有有效绑定时，三维按本次回包的目标和顺序播放示意轨迹，并标注实际识别来源。需要澄清时，规划页保留 Runtime 的追问。
+
+三维图标和航迹在浏览器本地生成。预览授权始终为 `false`。「返回任务规划」清除本次回放，「退出轻量仿真」恢复常规主控台视图。
+
+三句归档回包的浏览器回归位于 `tests/lightweight-simulation.browser.mjs`。运行前设置 `UAVSWARM_TWIN_DIST`、`UAVSWARM_LIGHTWEIGHT_CAPTURE_DIR` 和 `UAVSWARM_LIGHTWEIGHT_EVIDENCE_DIR`，分别指向三维构建、包含 `replay-{1,2,3}.response.json` 的回包目录、截图和验收记录的输出目录。
+
 ## SITL 三机分区飞抵
 
 启动本轮隔离 SITL 与 Runtime 后，在「任务规划」输入任务原话，点「预览三机分工」。主控台展示算法给出的分工顺序、Runtime 有序步骤及拒绝原因。点「查看三维集群态势」可看计划航点。计划图层随预览到期清除，载具轨迹读取三维收到的遥测。

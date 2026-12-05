@@ -28,6 +28,8 @@ const fixtureReceiptNames = new Map([
 const missionFixture = window.SwarmRuntimeApi?.missionFixture;
 const FIXTURE_PLAN_PREVIEW_TTL_MS = 60_000;
 let planPreviewFrame = null;
+let lightweightFrame = null;
+let lightweightReplaySequence = 0;
 const pageParams = new URL(window.location?.href || "http://127.0.0.1:5178/").searchParams;
 const stageMode = pageParams.get("mode") === "stage";
 const builtInDemo = stageMode && pageParams.get("source") !== "live";
@@ -61,6 +63,7 @@ const state = {
   lastBackendResult: null,
   lastActionResult: null,
   templatePlan: { objective: "", inFlight: false, slowHint: "", reply: null, error: null },
+  lightweightSimulation: null,
   sitlPreview: {},
   sitlApproval: loadSitlApproval(),
   sitlHealthCurrent: false,
@@ -330,13 +333,13 @@ function eventTime(timestamp) {
 }
 
 async function syncRuntimeEvents(options = {}) {
-  if (state.auditInFlight || builtInDemo) return;
+  if (state.auditInFlight || builtInDemo || state.lightweightSimulation) return;
   const source = state.apiBaseUrl;
   state.auditInFlight = true;
   try {
     const api = window.SwarmRuntimeApi;
     const [eventRead, replayRead] = await Promise.allSettled([api.events(50), api.replayLast?.(20)]);
-    if (state.apiBaseUrl !== source) return;
+    if (state.apiBaseUrl !== source || state.lightweightSimulation) return;
     const payload = eventRead.status === "fulfilled" && Array.isArray(eventRead.value) ? eventRead.value : null;
     const replay = replayRead.status === "fulfilled" && Array.isArray(replayRead.value) ? replayRead.value : null;
     if (payload) state.auditEvents = payload;
@@ -358,7 +361,7 @@ async function syncRuntimeEvents(options = {}) {
 }
 
 async function probeRuntime(options = {}) {
-  if (builtInDemo) return;
+  if (builtInDemo || state.lightweightSimulation) return;
   const source = state.apiBaseUrl;
   state.apiStatus = "checking";
   state.apiLastError = null;
@@ -375,24 +378,25 @@ async function probeRuntime(options = {}) {
 
   try {
     const healthPayload = await window.SwarmRuntimeApi.health();
-    if (state.apiBaseUrl !== source) return;
+    if (state.apiBaseUrl !== source || state.lightweightSimulation) return;
     applyApiSuccess("health", healthPayload);
     await Promise.all([
       syncRuntimeState({ notifyFailure: false }),
       syncRuntimeEvents({ notifyFailure: false }),
     ]);
+    if (state.lightweightSimulation) return;
     if (options.notifyUser) {
       notify("Runtime API 已连接", state.apiBaseUrl, "green");
     }
   } catch (error) {
-    if (state.apiBaseUrl !== source) return;
+    if (state.apiBaseUrl !== source || state.lightweightSimulation) return;
     applyApiFailure("health", error, options.notifyUser === true);
   }
   renderRuntimeUpdate();
 }
 
 async function syncRuntimeState(options = {}) {
-  if (builtInDemo || state.stateSyncInFlight || !window.SwarmRuntimeApi) return;
+  if (builtInDemo || state.lightweightSimulation || state.stateSyncInFlight || !window.SwarmRuntimeApi) return;
   const source = state.apiBaseUrl;
   state.stateSyncInFlight = true;
   try {
@@ -414,14 +418,14 @@ async function syncRuntimeState(options = {}) {
     const optional = new Set(["missionProgress", "demoRuntime"]);
     const keys = Object.keys(calls);
     const results = await Promise.allSettled(Object.values(calls));
-    if (state.apiBaseUrl !== source) return;
+    if (state.apiBaseUrl !== source || state.lightweightSimulation) return;
     const resultsByKey = Object.fromEntries(keys.map((key, index) => [key, results[index]]));
     const approval = state.sitlApproval;
     const missionProgress = resultsByKey.missionProgress?.value;
     const planToRead = approval && !approval.terminal ? approval.planId : missionProgress?.simulation_run_id ? missionProgress.mission_id : null;
     if (typeof planToRead === "string" && planToRead && api.sitlPlanExecution) {
       [resultsByKey.sitlPlanExecution] = await Promise.allSettled([api.sitlPlanExecution(planToRead)]);
-      if (state.apiBaseUrl !== source) return;
+      if (state.apiBaseUrl !== source || state.lightweightSimulation) return;
       const observed = resultsByKey.sitlPlanExecution;
       if (approval?.planId === planToRead && !approval.terminal) {
         if (observed.status === "fulfilled") {
@@ -653,6 +657,15 @@ function fleetPreview() {
 }
 
 function simulationFrame() {
+  if (state.lightweightSimulation && state.page === "twin" && !stageMode) {
+    const url = new URL(state.simulationUrl, window.location.href);
+    url.searchParams.delete("planPreview");
+    url.searchParams.set("mode", "lightweight");
+    return `<div class="simulation-frame-wrap">
+      <iframe id="simulation-frame" class="simulation-frame" src="${esc(url.href)}" title="轻量仿真三维视图"></iframe>
+      <div class="simulation-frame-note muted" id="lightweight-frame-status" role="status">等待 5179 三维服务的轻量仿真入口</div>
+    </div>`;
+  }
   const alignment = simulationAlignmentStatus();
   let source = builtInDemo ? new URL("?mode=demo", state.simulationUrl).href : state.simulationUrl;
   const previewMode = planPreviewMode();
@@ -679,7 +692,7 @@ function simulationOrigin() {
 }
 
 function planPreviewMode() {
-  if (stageMode || state.page !== "twin") return null;
+  if (stageMode || state.lightweightSimulation || state.page !== "twin") return null;
   if (missionFixture) return "fixture";
   return state.sitlPreview.inFlight || state.sitlPreview.result?.plan ? "runtime" : null;
 }
@@ -724,15 +737,39 @@ function setSitlPreviewDraft(draft = {}) {
   state.sitlPreview = draft;
 }
 
+function postLightweightSimulation(payload) {
+  const frame = document.getElementById("simulation-frame");
+  const origin = simulationOrigin();
+  if (frame !== lightweightFrame || !frame?.contentWindow || !origin) return;
+  frame.contentWindow.postMessage({ type: "uav-swarm/lightweight-simulation", payload }, origin);
+}
+
+function resetLightweightSimulation() {
+  if (!state.lightweightSimulation) return;
+  postLightweightSimulation(null);
+  lightweightFrame = null;
+  state.lightweightSimulation = null;
+  if (state.page === "twin") {
+    state.renderedPage = null;
+    state.simulationReady = false;
+  }
+}
+
+function exitLightweightSimulation() {
+  resetLightweightSimulation();
+  render();
+  probeRuntime();
+}
+
 async function postVehicleSnapshot() {
-  if (builtInDemo) return;
+  if (builtInDemo || state.lightweightSimulation) return;
   const frame = document.getElementById("simulation-frame");
   const origin = simulationOrigin();
   if (!frame?.contentWindow || !origin || !state.vehicleSnapshot || !state.simulationReady) return;
   try {
     vehicleContractModule ||= import("./simulation-3d/src/vehicle-contract.js");
     const contract = await vehicleContractModule;
-    if (document.getElementById("simulation-frame") !== frame) return;
+    if (state.lightweightSimulation || document.getElementById("simulation-frame") !== frame) return;
     const snapshot = state.vehicleSnapshot;
     // Validate with the shared consumer contract, but forward the original
     // Runtime object. Never use the normalizer's coordinate conversion here.
@@ -954,7 +991,7 @@ function isDemoEvent(entry) {
 function renderPolicyBanner() {
   const slot = document.getElementById("slot-banner");
   if (!slot) return;
-  const notice = state.policyBanner;
+  const notice = state.lightweightSimulation ? null : state.policyBanner;
   const renderKey = notice ? notice.entry.key + ":" + notice.compact : "";
   if (slot.dataset?.notice === renderKey) return;
   if (slot.dataset) slot.dataset.notice = renderKey;
@@ -1607,6 +1644,13 @@ function loadSemanticSample(file) {
 }
 
 function twinPage() {
+  if (state.lightweightSimulation) {
+    const actions = `<button class="button" onclick="setPage('planning')">返回任务规划</button>
+      <button class="button" onclick="exitLightweightSimulation()">退出轻量仿真</button>`;
+    return `<div class="page twin-page">
+      ${pageTitle("轻量仿真", "根据 Runtime 的目标绑定播放示意轨迹", actions)}
+      ${panel("三维轨迹演示", simulationFrame(), "twin-panel")}</div>`;
+  }
   const summary = fleetSummary();
   const mode = planPreviewMode();
   const previewControl = mode
@@ -1643,9 +1687,10 @@ function templatePlanButtonLabel() {
 function planningPage() {
   const { objective, inFlight } = state.templatePlan;
   const inputsDisabled = inFlight || state.fixturePlan.executing ? " disabled" : "";
+  const lightweight = state.lightweightSimulation;
   const sitlEvidence = missionFixture ? "" : sitlExecutionEvidenceContent();
   return `<div class="page semantic-planning-page">
-    ${pageTitle("任务规划", "", '<button class="button" onclick="setPage(\'twin\')">查看三维集群态势</button>')}
+    ${pageTitle("任务规划", "", lightweight ? "" : '<button class="button" onclick="setPage(\'twin\')">查看三维集群态势</button>')}
     <div class="planning-workspace">
       <div class="grid">
         ${panel("任务输入", `<div class="field"><label for="template-plan-objective">任务目标</label>
@@ -1653,20 +1698,23 @@ function planningPage() {
           <div class="planning-actions">
             <button class="button" id="template-plan-example" type="button" onclick="useTemplatePlanExample()"${inputsDisabled}>填入巡检示例</button>
             <button class="button primary" id="template-plan-submit" type="button" onclick="generateRequest()"${inputsDisabled}>${templatePlanButtonLabel()}</button>
+            <button class="button" id="lightweight-simulation-submit" type="button" onclick="generateRequest(undefined, true)"${inputsDisabled}>${lightweight && inFlight ? "识别中…" : "轻量仿真执行"}</button>
+            ${lightweight ? '<button class="button" type="button" onclick="exitLightweightSimulation()">退出轻量仿真</button>' : ""}
           </div>
-          <p class="small">Runtime 根据当前场景目录识别目标，返回只读预览或追问。</p>`)}
-        ${panel("载具状态", vehicleTable(), "scroll")}
+          <p class="small">Runtime 根据当前场景目录识别目标，返回只读预览或追问。</p>
+          ${lightweight ? `<p id="lightweight-simulation-status" class="small" role="status"${lightweight.notice ? "" : " hidden"}>${esc(lightweight.notice)}</p>` : ""}`)}
+        ${lightweight ? "" : panel("载具状态", vehicleTable(), "scroll")}
       </div>
       <div class="grid">
         <div id="template-plan-preview" class="grid" aria-live="polite">${templatePlanPreview()}</div>
-        ${panel("可校验计划候选", missionFixture ? `
+        ${lightweight ? "" : panel("可校验计划候选", missionFixture ? `
           <div id="mission-fixture-candidate" aria-live="polite">${fixtureCandidateContent()}</div>
           <div id="mission-fixture-progress" aria-live="polite">${fixtureProgressContent()}</div>`
           : `<div id="sitl-plan-preview">${sitlPlanPreviewContent()}</div>`)}
-        ${missionFixture ? "" : `<div id="sitl-execution-evidence" aria-live="polite"${sitlEvidence ? "" : " hidden"}>${sitlEvidence}</div>`}
+        ${missionFixture || lightweight ? "" : `<div id="sitl-execution-evidence" aria-live="polite"${sitlEvidence ? "" : " hidden"}>${sitlEvidence}</div>`}
       </div>
     </div>
-    <div class="planning-algorithm">${semanticLivePanel()}${semanticPreviewPanel()}</div>
+    ${lightweight ? "" : `<div class="planning-algorithm">${semanticLivePanel()}${semanticPreviewPanel()}</div>`}
   </div>`;
 }
 
@@ -1852,11 +1900,19 @@ function renderTemplatePlan() {
   const slot = document.getElementById("template-plan-preview");
   if (slot) slot.innerHTML = templatePlanPreview();
   const { inFlight } = state.templatePlan;
-  for (const id of ["template-plan-objective", "template-plan-example", "template-plan-submit"]) {
+  for (const id of ["template-plan-objective", "template-plan-example", "template-plan-submit", "lightweight-simulation-submit"]) {
     const control = document.getElementById(id);
     if (!control) continue;
     control.disabled = Boolean(inFlight || state.fixturePlan.executing);
     if (id === "template-plan-submit") control.textContent = templatePlanButtonLabel();
+    if (id === "lightweight-simulation-submit") {
+      control.textContent = state.lightweightSimulation && inFlight ? "识别中…" : "轻量仿真执行";
+    }
+  }
+  const status = document.getElementById("lightweight-simulation-status");
+  if (status) {
+    status.textContent = state.lightweightSimulation?.notice ?? "";
+    status.hidden = !status.textContent;
   }
 }
 
@@ -1864,6 +1920,11 @@ function setTemplatePlanObjective(value) {
   const draft = state.templatePlan;
   if (draft.inFlight || state.fixturePlan.executing || draft.objective === value) return;
   draft.objective = value;
+  if (state.lightweightSimulation) {
+    state.lightweightSimulation.payload = null;
+    state.lightweightSimulation.notice = "";
+    postLightweightSimulation(null);
+  }
   setSitlPreviewDraft();
   renderSitlPlanPreview();
   setFixturePlanDraft();
@@ -2677,7 +2738,41 @@ function simCard(name, detail, status, color) {
   return `<div class="cap-card"><h3>${esc(name)}</h3><div class="small">${esc(detail)}</div><div style="height:76px;margin:10px 0;border:1px solid var(--line-soft);border-radius:7px;background:linear-gradient(135deg,rgba(54,199,244,.16),rgba(66,216,131,.08)),rgba(5,14,18,.8)"></div>${badge(status, color)}</div>`;
 }
 
-async function generateRequest(missionType) {
+function lightweightSimulationPayload(reply) {
+  const intent = reply?.intent_resolution;
+  const plan = reply?.plan;
+  const binding = plan?.preview_binding;
+  if (reply?.contract_version !== "1.0" || reply.execution_authorized !== false
+    || !["ready", "awaiting_confirmation"].includes(reply.result)
+    || !["local_model", "rules", "explicit"].includes(reply.intent_source) || reply.plan_source !== "template"
+    || intent?.status !== "resolved" || intent.reason_code === "TARGET_REFERENCE_ONLY"
+    || (intent.mission_type ?? plan?.mission_type) !== "inspection_snapshot"
+    || (plan?.mission_type != null && plan.mission_type !== "inspection_snapshot")
+    || !Array.isArray(binding?.bindings?.targets) || !Array.isArray(binding.bindings.preview_only_targets)) return null;
+
+  const { catalog, bindings } = binding;
+  const isId = value => typeof value === "string" && value.trim().length > 0;
+  if (![catalog?.scene_id, catalog?.map_version, catalog?.catalog_id].every(isId)) return null;
+  const ids = [...bindings.targets, ...bindings.preview_only_targets].map(entry => entry?.entity_id);
+  const distinct = new Set(ids);
+  if (!ids.length || !ids.every(isId) || distinct.size !== ids.length) return null;
+  for (const role of ["reference_only", "excluded_targets"]) {
+    const entries = bindings[role];
+    if (entries != null && (!Array.isArray(entries) || entries.some(entry => distinct.has(entry?.entity_id)))) return null;
+  }
+  const mixed = bindings.targets.length && bindings.preview_only_targets.length;
+  const order = Object.hasOwn(bindings, "target_order") ? bindings.target_order : mixed ? null : ids;
+  if (!Array.isArray(order) || order.length !== ids.length || new Set(order).size !== ids.length
+    || !order.every(id => distinct.has(id))) return null;
+  const replayId = window.crypto?.randomUUID?.() ?? `${Date.now()}-${++lightweightReplaySequence}`;
+  return {
+    version: "1.0", execution_authorized: reply.execution_authorized, replay_id: `lightweight-${replayId}`,
+    intent_source: reply.intent_source, scene_id: catalog.scene_id, map_version: catalog.map_version,
+    catalog_id: catalog.catalog_id, target_ids: [...order],
+  };
+}
+
+async function generateRequest(missionType, lightweight = false) {
   const draft = state.templatePlan;
   if (stageMode || state.page !== "planning" || draft.inFlight || state.fixturePlan.executing) return;
   draft.reply = null;
@@ -2686,12 +2781,23 @@ async function generateRequest(missionType) {
     renderTemplatePlan();
     return;
   }
+  if (lightweight && (state.actionRequestsInFlight.size || state.pendingActions.length
+    || (state.sitlApproval && !state.sitlApproval.terminal))) {
+    draft.error = "请等待当前 Runtime 操作的回执，再进入轻量仿真。";
+    renderTemplatePlan();
+    return;
+  }
+  const wasLightweight = Boolean(state.lightweightSimulation);
+  resetLightweightSimulation();
+  const replay = lightweight ? { payload: null, notice: "" } : null;
+  state.lightweightSimulation = replay;
   // Runtime 对省略的模板键走规则识别，任务预览路由始终只读。
   const request = { objective: draft.objective };
   if (typeof missionType === "string" && missionType) request.mission_type = missionType;
   draft.inFlight = true;
   draft.error = null;
-  renderTemplatePlan();
+  if (lightweight || wasLightweight) render();
+  else renderTemplatePlan();
   try {
     draft.reply = await callRuntime("plan", () => window.SwarmRuntimeApi.planMission(request, {
       onSlow(maxWaitMs) {
@@ -2705,8 +2811,16 @@ async function generateRequest(missionType) {
   } finally {
     draft.inFlight = false;
     draft.slowHint = "";
+    if (replay && state.lightweightSimulation === replay && state.page === "planning") {
+      replay.payload = lightweightSimulationPayload(draft.reply);
+      const intent = draft.reply?.intent_resolution;
+      if (!replay.payload && intent?.status === "resolved" && intent.reason_code !== "TARGET_REFERENCE_ONLY") {
+        replay.notice = "本次没有可播放的目标绑定，请查看 Runtime 结果。";
+      }
+    }
     renderTemplatePlan();
-    render();
+    if (replay?.payload && state.lightweightSimulation === replay) setPage("twin");
+    else render();
   }
 }
 
@@ -3499,6 +3613,9 @@ function updateVehicleTableInPlace() {
 }
 
 function topbar() {
+  if (state.lightweightSimulation) return `
+    <div class="brand"><div class="mark"></div><div class="brand-title">2026UAVSwarm Console</div></div>
+    ${badge("轻量仿真", "cyan")}`;
   const api = runtimeApiStatus();
   const dataSource = dataSourceStatus();
   const source = sourceLabel();
@@ -3550,10 +3667,21 @@ function sidebar() {
 
 function setPage(page) {
   if (stageMode) return;
-  if (page !== state.page) planPreviewFrame = null;
+  const leavingLightweight = state.lightweightSimulation && page !== "planning" && page !== "twin";
+  if (leavingLightweight) {
+    resetLightweightSimulation();
+  } else if (state.lightweightSimulation && state.page === "twin" && page === "planning") {
+    state.lightweightSimulation.payload = null;
+    postLightweightSimulation(null);
+  }
+  if (page !== state.page) {
+    planPreviewFrame = null;
+    lightweightFrame = null;
+  }
   state.page = page;
   if (page === "twin" && state.renderedPage !== "twin") state.simulationReady = false;
   render();
+  if (leavingLightweight && state.apiStatus === "checking") probeRuntime();
 }
 
 function route() {
@@ -3665,6 +3793,7 @@ app.addEventListener("change", (event) => {
 });
 
 function renderRuntimeUpdate() {
+  if (state.lightweightSimulation) return;
   if (stageMode && dashboard) {
     renderStage();
     return;
@@ -3690,6 +3819,19 @@ window.addEventListener("message", (event) => {
   const frame = document.getElementById("simulation-frame");
   if (!frame?.contentWindow || event.source !== frame.contentWindow) return;
   if (event.origin !== simulationOrigin()) return;
+  if (state.lightweightSimulation) {
+    if (state.page !== "twin" || event.data?.type !== "uav-swarm/simulation-ready") return;
+    const status = document.getElementById("lightweight-frame-status");
+    if (event.data.payload?.mode !== "lightweight" || !window.SwarmConsoleModel.validateSimulationReadyMessage(event.data)) {
+      if (status) status.textContent = "当前三维构建未提供兼容的轻量仿真入口";
+      return;
+    }
+    lightweightFrame = frame;
+    if (status) status.textContent = "轻量仿真 · 已连接";
+    postLightweightSimulation(state.lightweightSimulation.payload);
+    return;
+  }
+  if (event.data?.payload?.mode === "lightweight") return;
 
   // 三维视图内改选了载具（点选实体或下拉框）→ 跟随更新主控制台的选中项。
   // 用 fromSimulation:true 避免回推形成环路。
@@ -3726,7 +3868,7 @@ window.addEventListener("message", (event) => {
 });
 
 setInterval(async () => {
-  if (builtInDemo) return;
+  if (builtInDemo || state.lightweightSimulation) return;
   if (state.apiStatus === "offline") {
     if (document.activeElement?.matches("input, textarea, select")) return;
     probeRuntime();
@@ -3739,7 +3881,7 @@ setInterval(async () => {
 }, 2000);
 
 setInterval(async () => {
-  if (builtInDemo) return;
+  if (builtInDemo || state.lightweightSimulation) return;
   if (state.apiStatus !== "live") return;
   await syncRuntimeEvents({ notifyFailure: false });
   renderRuntimeUpdate();

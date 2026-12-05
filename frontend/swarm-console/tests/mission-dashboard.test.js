@@ -569,6 +569,111 @@ test("preview shows slow feedback with the configured limit, then unlocks retry 
 });
 
 // 前端消费端契约用例。真实场景输入另由 Runtime 路由和浏览器联验。
+function lightweightPlanReply() {
+  return {
+    contract_version: "1.0", result: "ready", intent_source: "rules", plan_source: "template",
+    execution_authorized: false, intent_resolution: { status: "resolved", mission_type: "inspection_snapshot" },
+    plan: {
+      mission_type: "inspection_snapshot",
+      preview_binding: {
+        steps_are_outline: true,
+        catalog: { scene_id: "fixture-scene", map_version: "fixture-map", catalog_id: "fixture-catalog" },
+        bindings: {
+          targets: [{ entity_id: "target-001" }], preview_only_targets: [{ entity_id: "demo-area-001" }],
+          reference_only: [{ entity_id: "building-001" }], excluded_targets: [{ entity_id: "building-001" }],
+          target_order: ["demo-area-001", "target-001"],
+        },
+      },
+    },
+  };
+}
+
+test("lightweight mode forwards the ordered Runtime binding only after the current iframe declares support", async () => {
+  const requests = [];
+  let reply = lightweightPlanReply();
+  const h = harness(undefined, { planMission: async body => { requests.push(body); return reply; } });
+  const objective = "先巡检西北区域，再巡检东北视觉标记";
+  h.run(`setPage("planning"); setTemplatePlanObjective(${JSON.stringify(objective)})`);
+  await h.run("generateRequest(undefined, true)");
+  assert.deepEqual(JSON.parse(JSON.stringify(requests)), [{ objective }]);
+  assert.equal(h.run("state.page"), "twin");
+  assert.match(h.run("simulationFrame()"), /mode=lightweight/);
+  assert.doesNotMatch(h.run("simulationFrame()"), /planPreview/);
+  await h.run("probeRuntime()");
+  assert.deepEqual(h.calls, ["health"]);
+
+  const sent = [];
+  const frame = { contentWindow: { postMessage: (data, origin) => sent.push({ data, origin }) } };
+  const ready = { origin: "http://127.0.0.1:5179", source: frame.contentWindow, data: {
+    type: "uav-swarm/simulation-ready", payload: { contractVersion: "1.0", integration: "parent-snapshot", mode: "lightweight" },
+  } };
+  const status = {};
+  h.slots.set("simulation-frame", frame);
+  h.slots.set("lightweight-frame-status", status);
+  h.listeners.message({ ...ready, source: {} });
+  h.listeners.message({ ...ready, origin: "http://127.0.0.1:5188" });
+  h.listeners.message({ ...ready, data: { ...ready.data, payload: { ...ready.data.payload, mode: "live" } } });
+  assert.match(status.textContent, /未提供兼容/);
+  assert.deepEqual(sent, []);
+  h.listeners.message(ready);
+  const first = JSON.parse(JSON.stringify(sent[0]));
+  assert.match(first.data.payload.replay_id, /^lightweight-/);
+  assert.deepEqual(first, {
+    origin: ready.origin, data: { type: "uav-swarm/lightweight-simulation", payload: {
+      version: "1.0", execution_authorized: false, replay_id: first.data.payload.replay_id,
+      intent_source: "rules", scene_id: "fixture-scene", map_version: "fixture-map",
+      catalog_id: "fixture-catalog", target_ids: ["demo-area-001", "target-001"],
+    } },
+  });
+  h.listeners.message(ready);
+  assert.equal(sent[1].data.payload.replay_id, first.data.payload.replay_id, "the active iframe can reconnect");
+  h.run('setPage("planning"); setTemplatePlanObjective("把参考点列为目标")');
+  assert.equal(sent.at(-1).data.payload, null);
+  reply = {
+    contract_version: "1.0", result: "blocked", execution_authorized: false, intent_source: "rules", plan_source: "none",
+    intent_resolution: { status: "needs_clarification", reason_code: "TARGET_AMBIGUOUS", question: "西侧参考点还是东侧参考点？" },
+  };
+  await h.run("generateRequest(undefined, true)");
+  assert.equal(h.run("state.page"), "planning");
+  assert.match(h.run("planningPage()"), /西侧参考点还是东侧参考点/);
+  assert.doesNotMatch(h.run("planningPage()"), /Runtime 模板大纲|预览三机分工/);
+  assert.equal(h.run("state.lightweightSimulation.payload"), null);
+  h.run('exitLightweightSimulation()');
+  assert.match(h.run("planningPage()"), /预览三机分工/);
+});
+
+test("lightweight playback refuses mismatched authorization, target roles, order, or mission type", () => {
+  const h = harness();
+  const mutations = [
+    reply => { reply.execution_authorized = true; },
+    reply => { reply.intent_source = "none"; },
+    reply => { reply.intent_resolution.reason_code = "TARGET_REFERENCE_ONLY"; },
+    reply => { reply.plan.mission_type = "other"; },
+    reply => { reply.plan.preview_binding.bindings.reference_only = [{ entity_id: "target-001" }]; },
+    reply => { delete reply.plan.preview_binding.bindings.target_order; },
+    reply => { reply.plan.preview_binding.bindings.target_order = ["target-001", "target-001"]; },
+  ];
+  for (const mutate of mutations) {
+    const reply = lightweightPlanReply();
+    mutate(reply);
+    assert.equal(h.run(`lightweightSimulationPayload(${JSON.stringify(reply)})`), null, mutate.toString());
+  }
+});
+
+test("a pending light preview cannot open its iframe after the operator leaves", async () => {
+  let release;
+  const h = harness(undefined, { planMission: () => new Promise(resolve => { release = resolve; }) });
+  h.run('setPage("planning"); setTemplatePlanObjective("任务目标")');
+  const inFlight = h.run("generateRequest(undefined, true)");
+  assert.equal(h.run("state.templatePlan.inFlight"), true);
+  h.run('setPage("overview")');
+  release(lightweightPlanReply());
+  await inFlight;
+  assert.equal(h.run("state.lightweightSimulation"), null);
+  assert.equal(h.run("state.page"), "overview");
+  assert.equal(h.run("state.templatePlan.inFlight"), false);
+});
+
 test("scene intent previews show the reported sources and keep preview, reference and exclusion roles distinct", async () => {
   const h = harness();
   h.api.planMission = async () => ({
