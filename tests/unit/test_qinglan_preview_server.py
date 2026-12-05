@@ -127,6 +127,42 @@ def test_city_preview_never_opens_the_live_audit_path(service, monkeypatch, tmp_
     assert not live_audit.parent.exists()
 
 
+@pytest.mark.parametrize("dropped", ["reference", "exclusion"])
+def test_model_omitting_either_explicit_role_does_not_get_adopted(service, monkeypatch, dropped):
+    candidate = {"t": [4], "r": [5] if dropped == "exclusion" else [],
+                 "x": [5] if dropped == "reference" else [], "only": True}
+    raw = json.dumps(candidate, separators=(",", ":"))
+    attempts = []
+
+    def substitute(*_args, **kwargs):
+        attempts.append(kwargs["seed"])
+        return raw
+
+    monkeypatch.setattr(local_model_preview, "_request_candidate", substitute)
+    objective = "青岚河只用来定位，不用核对；本轮只核对滨河体育场。"
+    status, _, result = request(service, payload={"objective": objective})
+    assert status == 200 and result["execution_authorized"] is False
+    assert attempts == [11, 29]
+    assert result["intent_source"] == "rules" and result["fallback_reason"] == "model_invalid_output"
+    diagnostic = result["model_diagnostics"]
+    assert diagnostic["adopted"] is False and diagnostic["not_adopted_reason"] == "MODEL_EXPLICIT_ROLE_DROPPED"
+    assert [row["raw_text"] for row in diagnostic["attempts"]] == [raw, raw]
+    bindings = result["intent_resolution"]["bindings"]
+    assert [item["entity_id"] for item in bindings["reference_only"]] == ["qinglan-river-reference"]
+    assert [item["entity_id"] for item in bindings["excluded_targets"]] == ["qinglan-river-reference"]
+
+
+def test_model_can_recover_on_retry_and_still_choose_targets(service, monkeypatch):
+    # Same raw error as the observed real-model case, then a distinct lawful choice.
+    replies = iter(['{"t":[4],"r":[5],"x":[],"only":false}', '{"t":[2],"r":[5],"x":[5],"only":false}'])
+    monkeypatch.setattr(local_model_preview, "_request_candidate", lambda *_a, **_k: next(replies))
+    objective = "青岚河只用来定位，不用核对；巡检滨河体育场。"
+    _, _, result = request(service, payload={"objective": objective})
+    assert result["intent_source"] == "local_model" and result["fallback_reason"] is None
+    assert result["intent_resolution"]["bindings"]["preview_only_targets"][0]["entity_id"] == "qinglan-campus-control-tower"
+    assert [attempt["adopted"] for attempt in result["model_diagnostics"]["attempts"]] == [False, True]
+
+
 @pytest.mark.parametrize(("objective", "reason"), [
     ("巡检青岚河", "TARGET_REFERENCE_ONLY"),
     ("巡检东北视觉标记", "TARGET_NOT_IN_CATALOG"),

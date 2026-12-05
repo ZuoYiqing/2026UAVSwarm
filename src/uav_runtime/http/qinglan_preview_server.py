@@ -74,7 +74,8 @@ class QinglanPreview:
 
     def preview(self, objective: str) -> dict[str, Any]:
         resolution = resolve_preview_intent(objective, scene_id=_IDENTITY["scene_id"], scene=self._scene)
-        return prepare_plan_preview(objective, resolution=resolution, preview_model=self._model).response()
+        selection = self._model.select(objective, resolution, preserve_explicit_roles=True)
+        return prepare_plan_preview(objective, resolution=resolution, selection=selection).response()
 
 
 def _handler(preview: QinglanPreview) -> type[BaseHTTPRequestHandler]:

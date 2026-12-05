@@ -834,9 +834,10 @@ def plan_mission(
         resolution = resolve_preview_intent(
             req.objective, scene_id=VEHICLE_REGISTRY.scene_id, scene=VEHICLE_REGISTRY.scene,
         )
+    selection = preview_model.select(req.objective, resolution) if preview_model and resolution else None
     preview = prepare_plan_preview(
         req.objective, mission_type=req.mission_type, source=req.source, profile=req.profile, dry_run=req.dry_run,
-        resolution=resolution, preview_model=preview_model, planner_factory=TemplateAgentPlanner,
+        resolution=resolution, selection=selection, planner_factory=TemplateAgentPlanner,
     )
     result = preview.body
     RUNTIME_STATE_STORE.record_plan_result(result)

@@ -179,6 +179,7 @@ def _order_basis(original: IntentParameters, selected: tuple[Binding, ...]):
 
 def _validated_candidate(
     raw: str, objective: str, rule: PreviewIntentResolution,
+    *, preserve_explicit_roles: bool = False,
 ) -> PreviewIntentResolution | None:
     try:
         candidate = _json(raw)
@@ -213,6 +214,14 @@ def _validated_candidate(
         raise _InvalidOutput("CONFLICTING_TARGETS")
     if not targets:
         return None
+    if preserve_explicit_roles and any(
+        {item.entity_id for item in getattr(rule.parameters, role)}
+        - {item.entity_id for item in bindings[role]}
+        for role in ("reference_only", "excluded_targets")
+    ):
+        # User-stated non-target roles are constraints, not a demand to
+        # reproduce the rules' positive target choices or their order.
+        raise _InvalidOutput("MODEL_EXPLICIT_ROLE_DROPPED")
     return replace(rule, reason_code="LOCAL_MODEL_SELECTED_INTENT", parameters=replace(
         rule.parameters, **bindings, only_listed_targets=candidate["only"],
         target_order_basis=_order_basis(rule.parameters, targets),
@@ -224,7 +233,9 @@ class LocalPreviewModel:
         self._config = config or ModelPreviewConfig()
         self._slot = Lock()
 
-    def select(self, objective: str, rule: PreviewIntentResolution) -> ModelSelection:
+    def select(
+        self, objective: str, rule: PreviewIntentResolution, *, preserve_explicit_roles: bool = False,
+    ) -> ModelSelection:
         # Rules decide whether this is a resolvable inspection. They do not supply
         # the model's answer or require that its legal choices be identical.
         catalog = rule.catalog
@@ -286,7 +297,9 @@ class LocalPreviewModel:
                 try:
                     raw = _request_candidate(user_message, self._config, seed=seed,
                                              temperature=temperature, timeout_s=remaining)
-                    resolution = _validated_candidate(raw, objective, rule)
+                    resolution = _validated_candidate(
+                        raw, objective, rule, preserve_explicit_roles=preserve_explicit_roles,
+                    )
                 except _InvalidOutput as exc:
                     remember(raw if exc.raw_text is None else exc.raw_text, exc.reason)
                     continue

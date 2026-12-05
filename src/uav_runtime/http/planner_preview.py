@@ -10,7 +10,7 @@ from uav_runtime.agent.planner import MissionIntent, PLAN_BLOCKED, PlanResult, T
 
 if TYPE_CHECKING:
     from uav_runtime.http.intent_resolution import PreviewIntentResolution
-    from uav_runtime.http.local_model_preview import LocalPreviewModel, ModelSelection
+    from uav_runtime.http.local_model_preview import ModelSelection
 
 
 IntentSource = Literal["explicit", "rules", "local_model", "none"]
@@ -99,11 +99,10 @@ def prepare_plan_preview(
     profile: str = "standard",
     dry_run: bool = True,
     resolution: PreviewIntentResolution | None = None,
-    preview_model: LocalPreviewModel | None = None,
+    selection: ModelSelection | None = None,
     planner_factory: Callable[[], TemplateAgentPlanner] = _stateless_template_planner,
 ) -> PreparedPlanPreview:
     """Make one preview without a vehicle registry, state store, or action adapter."""
-    selection = preview_model.select(objective, resolution) if preview_model and resolution else None
     model_resolution = selection.resolution if selection else None
     if model_resolution is not None:
         resolution = model_resolution

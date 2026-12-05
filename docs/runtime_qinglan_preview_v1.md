@@ -27,6 +27,7 @@ Content-Type: application/json
 - 校对 `intent_resolution.catalog` 的 `scene_id="qinglan_city_v1"`、`map_version="qinglan-city-1"`、`catalog_id="qinglan-city-entities-v1"`，且顶层 `execution_authorized === false`。目录不匹配、旧模式回包或澄清时不驱动图标。
 - 仅用 `intent_resolution.bindings.preview_only_targets` 的 `entity_id` 及数组顺序，从三维同版目录找地标。`targets` 恒为空；青岚河只能在参照／排除角色，不能标成目的地。`target_order_basis` 说明先后来自原话还是提及顺序。模板 `plan.steps` 不是城市航线，不能用于动画编排或执行。
 - 真正采纳模型时，`intent_source="local_model"`、`model_diagnostics.adopted=true`；模型不在线或拒答时原样展示 `intent_source="rules"` 与 `fallback_reason`。目录外、仅参照等规则前置拒绝不调模型、不是降级。合法绑定只证明语义预览，不是飞行或巡检完成。
+- 青岚入口不采纳丢掉原话明确参照或排除项的模型回答。`model_diagnostics` 保留原答与 `MODEL_EXPLICIT_ROLE_DROPPED`；如果重试仍不合格，返回 `rules / model_invalid_output`，不在模型答案上静默补字段。模型仍可决定合法的正向目标和顺序；LIVE 预览的采纳行为不变。
 
 换模式后丢弃上一模式 in-flight 请求的回包；不要把青岚预览接进 LIVE 遥测、三维航迹回执、飞行计划或人工执行按钮。
 
