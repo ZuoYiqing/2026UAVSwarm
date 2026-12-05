@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from uuid import uuid4
-from typing import Any
+from typing import Any, Protocol
 
 from uav_runtime.policy.action_registry import ActionCapability, get_action_capability
 from uav_runtime.policy.context import PolicyContext, RuntimeActionContext
@@ -174,6 +174,10 @@ class IntentRouter:
         return MISSION_TEMPLATES.get(intent.mission_type)
 
 
+class _AuditSink(Protocol):
+    def append(self, event: dict[str, Any]) -> None: ...
+
+
 class TemplateAgentPlanner:
     """Deterministic template planner for plan-only mission expansion.
 
@@ -182,7 +186,7 @@ class TemplateAgentPlanner:
     and annotates each step with Policy Gate precheck output.
     """
 
-    def __init__(self, *, router: IntentRouter | None = None, audit: AuditLog | None = None) -> None:
+    def __init__(self, *, router: IntentRouter | None = None, audit: _AuditSink | None = None) -> None:
         self.router = router or IntentRouter()
         self.audit = audit or AuditLog()
 
