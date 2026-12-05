@@ -262,9 +262,31 @@ LAND 确实收到 ACK（不是被拦）
 | 数据 | 模型理解结果（不是飞行） |
 | 会不会真飞 | **绝对不会**，全程 `execution_authorized=false` |
 | 是否需要 PX4 | **不需要** |
-| 本版本状态 | ✅ **全通**（三句标准用例 + 攻击面 + 浏览器端到端） |
+| 本版本状态 | ✅ **主链路全通**（三句标准用例 + 攻击面 + 浏览器端到端）；⚠️ **一条兜底用例未验证** |
 
-**判据见 [`docs/TEST_OUTLINE_ZH-CN.md`](./TEST_OUTLINE_ZH-CN.md) 的 A 组。**
+**已实测的四条：**
+
+| 用例 | 结果 | 计为通过？ |
+|---|---|---|
+| A 先测控塔→体育场 | `local_model` `adopted=true` 正序 | ✅ |
+| B 先体育场→测控塔 | `local_model` `adopted=true` 反序 | ✅ |
+| C 巡检青岚河 | `rules` `TARGET_REFERENCE_ONLY` 不驱动 | ✅ |
+| D 青岚河只作参照 | `rules` `UNRESOLVED_RESTRICTION` 前置澄清 | ⚠️ **见下** |
+
+**⚠️ D 用例的判定口径（2026-12-05 算法确认）：**
+
+```
+✔ UNRESOLVED_RESTRICTION 符合"约束无法解析时前置澄清"的设计预期
+✘ 但 response 12ms 返回 = 没有调用模型
+✘ 所以不能计为「model_invalid_output 兜底用例」通过
+```
+
+**即：A4-a（前置澄清）通过；A4-b（模型漏约束兜底）**仍未验证**。**
+
+**算法侧此前用别的方式复测时确认该路径存在**（模型漏约束 → Runtime 拒绝 → `rules / model_invalid_output`），
+**但需要一句能通过前置门禁、又能让模型漏约束的表述才能稳定复现。**
+
+**判断见 [`docs/TEST_OUTLINE_ZH-CN.md`](./TEST_OUTLINE_ZH-CN.md) 的 A4-a / A4-b。**
 
 ### 特别注意：第 0 段、L1.5 和 L4 是三条不同的链路
 
