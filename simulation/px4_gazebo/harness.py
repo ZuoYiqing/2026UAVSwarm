@@ -504,12 +504,13 @@ def _read_optional_state(path: Path) -> dict[str, Any] | None:
         return None
 
 
-def read_state() -> dict[str, Any] | None:
+def read_state(path: Path | None = None) -> dict[str, Any] | None:
+    path = STATE_PATH if path is None else path
     try:
-        return _read_optional_state(STATE_PATH)
+        return _read_optional_state(path)
     except (OSError, UnicodeError, json.JSONDecodeError, HarnessError) as exc:
         raise HarnessError(
-            f"{STALE_STATE}: invalid harness state at {STATE_PATH}: {exc}"
+            f"{STALE_STATE}: invalid harness state at {path}: {exc}"
         ) from exc
 
 

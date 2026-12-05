@@ -18,6 +18,9 @@ except ImportError:
     from verify_sitl_safety_approval import AXES, FIXTURES, REPO_ROOT, _pinned_bytes, verify
 
 
+TRANSPORT_ENV = ("GZ_PARTITION", "GZ_IP", "IGN_PARTITION", "IGN_IP")
+
+
 def model_sample(message, expected):
     stamp = message.header.stamp
     timestamp_ns = stamp.sec * 1_000_000_000 + stamp.nsec
@@ -76,16 +79,43 @@ def self_test():
     print("PASS offline protobuf, ENU/NED, distance, model identity and subscription options")
 
 
-def record(args):
-    from gz.msgs10.pose_v_pb2 import Pose_V
-    from gz.transport13 import Node, SubscribeOptions
+def read_bound_state(path, read_state, expected_run=None):
+    state = read_state(path)
+    if state is None:
+        raise ValueError(f"harness_state_not_found:{path}; runtime-root must contain harness_state.json")
+    run_id = state.get("run_id")
+    if not isinstance(run_id, str) or not run_id.strip():
+        raise ValueError(f"managed_run_id_missing:{path}")
+    if expected_run is not None and expected_run != run_id:
+        raise ValueError(f"managed_run_id_mismatch:expected={expected_run},observed={run_id}")
+    return state
 
-    os.environ["UAV_SIM_RUNTIME_ROOT"] = str(args.runtime_root.resolve(strict=True))
+
+def transport_environment(processes, *, proc_root=Path("/proc")):
+    environments = []
+    for process in processes:
+        entries = (proc_root / str(process["pid"]) / "environ").read_bytes().split(b"\0")
+        environments.append({
+            key: os.fsdecode(entry.split(b"=", 1)[1])
+            for key in TRANSPORT_ENV
+            for entry in entries
+            if entry.startswith(key.encode() + b"=")
+        })
+    if not environments or any(environment != environments[0] for environment in environments):
+        raise ValueError("managed_gazebo_transport_environment_ambiguous")
+    return environments[0]
+
+
+def record(args):
     repo = args.repo.resolve(strict=True)
     sys.path.insert(0, str(repo))
     from simulation.px4_gazebo import gazebo_evidence, harness
 
-    approved_bytes = verify(repo, revision=args.approval_revision)
+    runtime_root = (args.runtime_root or harness.resolve_runtime_root(repo)).resolve()
+    state_path = runtime_root / harness.STATE_FILENAME
+    state = read_bound_state(state_path, harness.read_state, args.run_id)
+    run_id = state["run_id"]
+    approved_bytes = verify(repo, revision=args.approval_revision, uav01_round2=args.uav01_round2)
     approval = json.loads(approved_bytes)
     review_info = approval["validation"]
     raw = _pinned_bytes(repo / FIXTURES / review_info["geometry_review_path"], review_info["geometry_review_sha256"])
@@ -96,26 +126,38 @@ def record(args):
     pads = {route["node_id"]: tuple(route["launch_position_m"][axis] for axis in AXES)
             for route in approval["routes"]}
 
+    binding = {
+        "manifest_path": str((repo / config).resolve()), "world_name": review["world_name"],
+        "world_sha256": review["world_sha256"], "world_sha256_scheme": review["world_sha256_scheme"],
+        "px4_commit": review["environment"]["px4_commit"], "gazebo_version": review["environment"]["gazebo_sim_version"],
+    }
+
     def verify_run():
-        state = harness.read_state()
-        if (not state or state.get("run_id") != args.run_id
-                or state.get("manifest_path") != str((repo / config).resolve())
-                or state.get("world_name") != review["world_name"]
-                or state.get("world_sha256") != review["world_sha256"]
-                or state.get("world_sha256_scheme") != review["world_sha256_scheme"]
-                or state.get("px4_commit") != review["environment"]["px4_commit"]
-                or state.get("gazebo_version") != review["environment"]["gazebo_sim_version"]):
-            raise ValueError("managed_run_or_world_changed")
-        processes = state["processes"]
+        current = read_bound_state(state_path, harness.read_state, run_id)
+        for field, value in binding.items():
+            if current.get(field) != value:
+                raise ValueError(f"managed_run_binding_mismatch:{field}:expected={value},observed={current.get(field)}")
+        processes = current["processes"]
         if (len(processes) != len(expected) or {p["node_id"] for p in processes} != set(expected)
-                or any(harness.validate_process_identity(p, run_id=args.run_id).code != harness.IDENTITY_MATCH
+                or processes != state["processes"]
+                or any(harness.validate_process_identity(p, run_id=run_id).code != harness.IDENTITY_MATCH
                        for p in processes)):
             raise ValueError("managed_px4_identity_invalid")
-        if not gazebo_evidence.server_identity(state)["process_identity_valid"]:
+        if (current.get("gazebo_processes") != state.get("gazebo_processes")
+                or not gazebo_evidence.server_identity(current)["process_identity_valid"]):
             raise ValueError("managed_gazebo_identity_invalid")
-        return state
 
-    state = verify_run()
+    verify_run()
+    transport = transport_environment(state["gazebo_processes"])
+    verify_run()
+    for key in TRANSPORT_ENV:
+        if key in transport:
+            os.environ[key] = transport[key]
+        else:
+            os.environ.pop(key, None)
+    from gz.msgs10.pose_v_pb2 import Pose_V
+    from gz.transport13 import Node, SubscribeOptions
+
     model_root = Path(state["px4_dir"]) / "Tools/simulation/gz/models"
     for model, expected_hash in review["environment"]["installed_model_sdf_hashes_sha256"].items():
         _pinned_bytes(model_root / model / "model.sdf", expected_hash, checkout=False)
@@ -165,15 +207,18 @@ def record(args):
                 except (ValueError, OSError) as exc:
                     problem = str(exc)
 
-        emit({"kind": "capture_start", "scope": "gazebo_model_poses_only", "run_id": args.run_id,
+        emit({"kind": "capture_start", "scope": "gazebo_model_poses_only", "run_id": run_id,
               "scene_id": review["scene_id"], "map_version": review["map_version"], "world_sha256": review["world_sha256"],
               "review_sha256": hashlib.sha256(raw).hexdigest(),
               "simulation_approval_sha256": hashlib.sha256(approved_bytes).hexdigest(),
+              "harness_state_path": str(state_path), "gazebo_transport": transport,
+              "gazebo_server_pids": [row["pid"] for row in state["gazebo_processes"]],
               "topic": topic, "gazebo_version": state["gazebo_version"],
               "px4_commit": state["px4_commit"], "receive_unix_ns": time.time_ns()})
-        node = Node()
+        node = None
         started = next_check = time.monotonic()
         try:
+            node = Node()
             node.subscribe(Pose_V, topic, receive, options)
             if topic not in node.subscribed_topics():
                 raise ValueError("gazebo_subscription_failed")
@@ -191,17 +236,18 @@ def record(args):
                     next_check = now + 2
                 time.sleep(.1)
             verify_run()
-        except (OSError, ValueError, KeyError, KeyboardInterrupt) as exc:
+        except (OSError, RuntimeError, ValueError, KeyError, KeyboardInterrupt) as exc:
             problem = f"{type(exc).__name__}:{exc}"
         finally:
             with lock:
                 accepting = False
-            node.unsubscribe(topic)
+            if node is not None:
+                node.unsubscribe(topic)
         if (counts["samples"] < 3 or max_gap > max_pose_gap_s
                 or counts["incomplete"] > (counts["samples"] + counts["incomplete"]) * .1):
             problem = problem or "insufficient_simultaneous_pose_coverage"
         summary = {"kind": "capture_end", "status": "recorded" if problem is None else "invalid_capture",
-                   "run_id": args.run_id, "reason": problem, **counts, "max_wall_gap_s": max_gap,
+                   "run_id": run_id, "reason": problem, **counts, "max_wall_gap_s": max_gap,
                    "minimum_observed_center_separation_m": minimum, "receive_unix_ns": time.time_ns()}
         emit(summary)
     print(json.dumps(summary))
@@ -212,20 +258,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--repo", type=Path, default=REPO_ROOT)
-    parser.add_argument("--runtime-root", type=Path)
-    parser.add_argument("--run-id")
-    parser.add_argument("--approval-revision", type=int, choices=(1, 2), default=2)
+    parser.add_argument("--runtime-root", type=Path, help="directory containing harness_state.json; defaults to the harness resolver")
+    parser.add_argument("--run-id", help="optional assertion against the run_id in harness_state.json")
+    release = parser.add_mutually_exclusive_group()
+    release.add_argument("--approval-revision", type=int, choices=(1, 2), default=2)
+    release.add_argument("--uav01-round2", action="store_true", help="bind evidence to the separate UAV-01 trial approval")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--duration", type=float, default=300)
     args = parser.parse_args()
     if args.self_test:
         self_test()
         return 0
-    if not all((args.repo, args.runtime_root, args.run_id, args.output)) or not 5 <= args.duration <= 1200:
-        parser.error("repo, runtime-root, run-id, output and duration in [5,1200] are required")
+    if args.output is None or not 5 <= args.duration <= 1200:
+        parser.error("output and duration in [5,1200] are required")
     try:
         return record(args)
-    except (ImportError, KeyError, OSError, ValueError) as exc:
+    except (ImportError, KeyError, OSError, RuntimeError, ValueError) as exc:
         print(f"observe_sitl_gazebo_poses: {exc}", file=sys.stderr)
         return 1
 

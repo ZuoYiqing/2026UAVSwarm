@@ -55,6 +55,26 @@ def test_checkout_line_endings_are_canonicalized_but_export_bytes_are_pinned(tmp
         approval.verify(exported_file=file)
 
 
+def test_uav01_round2_preserves_v2_geometry_and_landing_envelope(tmp_path):
+    name, digest = approval.UAV01_ROUND2_APPROVAL
+    export = tmp_path / name
+    assert approval.main(["--uav01-round2", "--output", str(export)]) == 0
+    content = approval.verify(revision=2, exported_file=export, uav01_round2=True)
+    assert hashlib.sha256(content).hexdigest() == digest
+    assert approval.main(["--revision", "2", "--verify-file", str(export)]) == 1
+    base, trial = json.loads(approval.verify(revision=2)), json.loads(content)
+    assert trial["evidence_id"] != base["evidence_id"]
+    assert trial["execution_authorized"] is False
+    assert trial["live_conditions"].pop("landing_entry_max_return_3d_error_m") == 0.30
+    trial["live_conditions"]["execution_policy"] = base["live_conditions"]["execution_policy"]
+    assert trial["live_conditions"] == base["live_conditions"]
+    assert trial["routes"][0]["steps"][-2]["params"]["arrival_tolerance_m"] == 0.15
+    trial["routes"][0]["steps"][-2]["params"]["arrival_tolerance_m"] = 0.30
+    assert trial["routes"] == base["routes"]
+    for key in ("scene_id", "map_version", "world_sha256", "candidate_id", "validation"):
+        assert trial[key] == base[key]
+
+
 def test_route_not_in_the_algorithm_candidate_and_geometry_review_is_rejected():
     signed = json.loads(approval.verify())
     fixtures = approval.REPO_ROOT / approval.FIXTURES

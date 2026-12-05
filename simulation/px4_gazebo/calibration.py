@@ -34,6 +34,10 @@ AXES = ("x_m", "y_m", "z_m")
 FIXED_TRANSLATION_MAX_ERROR_M = 0.04
 
 
+class CalibrationSampleQualityError(ValueError):
+    """This vehicle did not provide enough consistent pose pairs."""
+
+
 def aligned_translation(value: dict[str, Any]) -> tuple[float, float, float]:
     rotation = float(value.get("frame_rotation_deg", 0.0))
     if not math.isfinite(rotation) or rotation != 0:
@@ -147,14 +151,14 @@ def build_calibration(vehicle: dict[str, Any], manifest: dict[str, Any], pairs: 
     if before != after:
         raise ValueError("calibration_origin_or_process_reset")
     if len(pairs) < 10 or pairs[-1]["sim_time_s"] - pairs[0]["sim_time_s"] < 1.0:
-        raise ValueError("calibration_insufficient_samples")
+        raise CalibrationSampleQualityError("calibration_insufficient_samples")
     if len({p["model_id"] for p in pairs}) != 1:
         raise ValueError("calibration_model_respawned")
     offsets = [[p["scene_position"][axis] - p["vehicle_local_position"][axis] for axis in AXES] for p in pairs]
     translation = [statistics.mean(row[i] for row in offsets) for i in range(3)]
     residuals = [math.dist(row, translation) for row in offsets]
     if max(residuals) > 0.5:
-        raise ValueError("calibration_residual_exceeded")
+        raise CalibrationSampleQualityError("calibration_residual_exceeded")
     spans = {axis: max(p["scene_position"][axis] for p in pairs) - min(p["scene_position"][axis] for p in pairs) for axis in AXES}
     identity = {**before, "model_id": pairs[0]["model_id"]}
     origin_id = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:24]
@@ -284,9 +288,14 @@ def preserve_validated_translation(
 
 
 def capture_readonly_calibrations(
-    manifest: dict[str, Any], *, duration_s: float = 3.0, interpolate: bool = False
+    manifest: dict[str, Any], *, duration_s: float = 3.0, interpolate: bool = False,
+    node_failures: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Integrated sampler: PX4 uORB listener plus Gazebo, zero MAVLink sockets."""
+    """Sample uORB and Gazebo without opening a MAVLink socket.
+
+    When requested, report individual pose-pair quality failures separately.
+    A changed process, origin, or model always invalidates the whole capture.
+    """
     started_at = harness.utc_now()
     vehicles = manifest["vehicles"]
     before = {v["node_id"]: read_origin_context(v) for v in vehicles}
@@ -312,7 +321,14 @@ def capture_readonly_calibrations(
     for vehicle in vehicles:
         node_id = vehicle["node_id"]
         pairs = pair_samples(poses, samples[node_id], vehicle["gazebo_model_name"], interpolate=interpolate)
-        result = build_calibration(vehicle, manifest, pairs, before[node_id], read_origin_context(vehicle))
+        after = read_origin_context(vehicle)
+        try:
+            result = build_calibration(vehicle, manifest, pairs, before[node_id], after)
+        except CalibrationSampleQualityError as exc:
+            if node_failures is None:
+                raise
+            node_failures[node_id] = str(exc)
+            continue
         result["evidence_source"] = "gazebo_pose_and_px4_uorb_vehicle_local_position"
         result["evidence"]["capture_window"] = {"started_at": started_at, "finished_at": finished_at}
         results.append(result)

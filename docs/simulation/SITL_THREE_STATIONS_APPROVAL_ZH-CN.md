@@ -75,13 +75,16 @@ python3 -B simulation/px4_gazebo/scripts/calibration_loop.py \
   --preserve-translation --duration 3 --interval 2
 ```
 
-确认前，从同一 WSL 环境、同一 `UAV_SIM_RUNTIME_ROOT` 和 `GZ_PARTITION` 开独立 Gazebo 观察。`run_id` 使用当前受管理 run。为本次试验准备一个新的 `evidence_dir`，采样持续时间要覆盖人工确认、完整架次和最终停泊。
+确认前在同一 WSL 发行版、用户和 checkout 启动独立 Gazebo 观察。若启动仿真使用了自定义 `UAV_SIM_RUNTIME_ROOT`，观察终端也使用该设置。观察器按 Harness 规则取状态目录，从 `harness_state.json` 固定当前 run，读取已核验 Gazebo 进程的传输设置。采样应覆盖人工确认、完整架次和最终停泊。
 
 ```bash
+evidence_dir="$(mktemp -d -t uav01-trial.XXXXXX)"
+printf 'Gazebo evidence: %s\n' "$evidence_dir"
 python3 -B simulation/px4_gazebo/scripts/observe_sitl_gazebo_poses.py \
-  --runtime-root "$UAV_SIM_RUNTIME_ROOT" --run-id "$run_id" \
   --output "$evidence_dir/gazebo-poses.jsonl" --duration 240
 ```
+
+核对首行 `capture_start` 的 run、world 和批准 SHA-256，并等待第一条 `kind: "poses"`。结束时要求 `capture_end.status=recorded`。输出文件必须是新文件。
 
 ### 本机人工确认单机试验
 
@@ -103,3 +106,55 @@ curl --noproxy '*' -fsS -H 'Content-Type: application/json' \
 ```
 
 同一试验保存只读预览、人工确认、Runtime 执行回执和 Gazebo 位姿。GOTO 的停稳样本和 LAND 前的新样本均需有位置与速度证据。核对续期的采集窗口、同一个平移、结案时的有效性，并关联 Gazebo 同 run 的接地后样本。位姿文件记录每机到本台的三维误差与机间距。定位证据和实际落点分别判定。单机成功只记 UAV-01 试验 `1/1`，随后用新 run 按正式配置验收三机 L4。
+
+## 第二轮 UAV-01 联验
+
+第二轮批准使用同一个算法候选、地图、世界与路径。UAV-01 的最终返台 GOTO 使用 `0.15 m` 停稳半径。水平速度上限 `0.15 m/s`、垂直速度绝对值上限 `0.10 m/s`、连续 `2 s` 保持。Mode 恢复后，LAND 入口仍单独复核水平与三维误差各 ≤ `0.30 m`，实际落台三维误差仍须 ≤ `0.40 m`。历史两次切换漂移约 `0.095 m`，收紧返台半径是待实飞验证的余量。轨迹、机间净距预算、落地与上锁条件沿用 v2。[第二轮批准](fixtures/sitl_three_stations_v1/simulation-safety-approval-uav01-round2.json)
+
+在联验 checkout 根目录校验和导出。Runtime 须支持 `live_conditions.landing_entry_max_return_3d_error_m`，并以 `--sitl-single-vehicle-trial UAV-01` 启动。算法和 Runtime 使用同一导出文件，观察器选择同一个第二轮批准。v2 原件继续通过 `--revision 2` 导出。
+
+```bash
+verify=simulation/px4_gazebo/scripts/verify_sitl_safety_approval.py
+evidence_dir="$(mktemp -d -t uav01-round2.XXXXXX)"
+approval_file="$(python3 -B "$verify" --uav01-round2 \
+  --output "$evidence_dir/simulation-safety-approval-uav01-round2.json")" &&
+  python3 -B "$verify" --uav01-round2 --verify-file "$approval_file"
+```
+
+输出摘要为 `1b2def89288e080c451e421f148e3023eb3cee1993d47fabe85a433b40e75f82`。沿用上文单机启停和人工确认步骤。替换观察命令的批准选项。
+
+```bash
+python3 -B simulation/px4_gazebo/scripts/observe_sitl_gazebo_poses.py \
+  --uav01-round2 --output "$evidence_dir/gazebo-poses.jsonl" --duration 240
+```
+
+固定平移续期的门槛仍为每轮最大残差 `0.040 m`，有效期仍为 `60 s`。一架缺少足够的配对样本或拟合残差超限时，其余各架可分别发布通过验证的新证据。运行、世界、PX4 原点或模型身份变化仍阻断整轮，部分发布在日志中报重试并列出节点结果。
+
+联验仅接受同一个 run 中的三项证据。
+
+- UAV-01 五步全部通过，返台与 LAND 入口分别符合上述判据。
+- UAV-01 的标定从起飞覆盖至 LAND 结案，期间没有 `ground_reference_unavailable`。保存同一 run 的逐机发布时间、悬停采样起止和结案时的标定状态。
+- 独立 `gazebo-poses.jsonl` 从起飞前连续覆盖到 LAND 后。至少 3 个接地后样本跨越 0.5 秒，Z 对地误差 ≤ 0.30 m、台心三维误差 ≤ 0.40 m，并与 Runtime 的落地上锁状态对账。另两架保持停泊。仅记录单机 `1/1`。
+
+### 单独预检观察器
+
+在 WSL 已装好 PX4、相机机型和 Gazebo Python 绑定后，可在可用的仿真端口上从 checkout 根目录运行下列命令。它创建自有运行目录，记录停泊位姿并经受管理的停止入口清理。终端输出的第一行位姿记录可用于确认订阅成功。
+
+```bash
+(
+  set -e
+  scripts=simulation/px4_gazebo/scripts
+  trial_dir="$(mktemp -d -t uav01-observer.XXXXXX)"
+  export UAV_SIM_RUNTIME_ROOT="$trial_dir/px4_gazebo"
+  export GZ_PARTITION="uav01-observer-${trial_dir##*/}"
+  python3 -B "$scripts/observe_sitl_gazebo_poses.py" --self-test
+  UAV_SIM_NO_AUTOHEALTH=1 UAV_SIM_NO_AUTOCALIB=1 \
+    bash "$scripts/start_three_uav.sh" --headless \
+    --config simulation/px4_gazebo/config/three_uav_mono_cam_sitl.json
+  trap 'bash "$scripts/stop_three_uav.sh"' EXIT
+  python3 -B "$scripts/observe_sitl_gazebo_poses.py" \
+    --uav01-round2 --output "$trial_dir/gazebo-poses.jsonl" --duration 12
+  printf 'Gazebo evidence: %s\n' "$trial_dir"
+  grep -m 1 '"kind":"poses"' "$trial_dir/gazebo-poses.jsonl"
+)
+```
