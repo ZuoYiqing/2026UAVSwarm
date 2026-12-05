@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from copy import deepcopy
 from hashlib import sha256
 import json
 import math
@@ -17,6 +18,16 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 FIXTURES = Path("docs/simulation/fixtures/sitl_three_stations_v1")
 APPROVAL_NAME = "simulation-safety-approval-v1.json"
 APPROVAL_SHA256 = "b5337e724754fc65149334feb5ea21cc23309000a4ce56b9ca960f2038131de4"
+APPROVALS = {
+    1: (APPROVAL_NAME, APPROVAL_SHA256),
+    2: ("simulation-safety-approval-v2.json", "27aaa547cf487d174af9d71cd2faa3143e1b7f4060b050bb557b9cf54c9ac9eb"),
+}
+RETURN_STABILITY_V2 = {
+    "arrival_tolerance_m": 0.30,
+    "hold_s": 2.0,
+    "max_horizontal_mps": 0.15,
+    "max_vertical_mps": 0.10,
+}
 CANDIDATE_PATH = Path("algorithm_lab/mission_llm_poc/examples/sitl_three_stations_v1/geometry-review.json")
 AXES = ("north_m", "east_m", "down_m")
 PHASES = ("climb", "outbound", "return", "descent")
@@ -64,7 +75,21 @@ def _footprint_distance(start: Point, end: Point, bounds: Bounds) -> float:
 
 def _check_routes(approval: dict, review: dict, candidate: dict) -> None:
     routes = approval["routes"]
-    if [{key: value for key, value in row.items() if key != "landing_tolerance_m"} for row in routes] != review["routes"]:
+    limits = approval["live_conditions"]
+    check_stability = approval.get("approval_revision", 1) == 2
+    if check_stability and limits["single_vehicle_trial_node_id"] != routes[0]["node_id"]:
+        raise ValueError("approved_single_vehicle_trial_not_first_sortie")
+    geometry_routes = deepcopy(routes)
+    for route in geometry_routes:
+        entry_tolerance = route.pop("landing_tolerance_m")
+        if check_stability:
+            return_params = route["steps"][-2]["params"]
+            stability = {field: return_params.pop(field, None) for field in RETURN_STABILITY_V2}
+            if (stability != RETURN_STABILITY_V2 or entry_tolerance != stability["arrival_tolerance_m"]
+                    or limits["landing_entry_max_horizontal_error_m"] != entry_tolerance
+                    or limits["landing_completion_max_3d_error_m"] != 0.40):
+                raise ValueError(f"approved_return_stability_outside_review:{route['node_id']}")
+    if geometry_routes != review["routes"]:
         raise ValueError("approved_routes_differ_from_simulation_review")
     if [row["task_id"] for row in routes] != candidate["proposal_template"]["execution_order"]:
         raise ValueError("approved_order_differs_from_algorithm_candidate")
@@ -74,11 +99,12 @@ def _check_routes(approval: dict, review: dict, candidate: dict) -> None:
     center: Bounds = tuple((zone["center_m"][axis],) * 2 for axis in AXES[:2])
     boxes = [tuple(tuple(item["bounds_m"][axis]) for axis in AXES[:2])
              for item in geometry["box_collision_extents_scene_ned"]]
-    limits = approval["live_conditions"]
-    for route, sortie, recorded in zip(routes, candidate["nominal_routes"], review["recomputed_route_clearance"], strict=True):
+    for route, geometry_route, sortie, recorded in zip(
+        routes, geometry_routes, candidate["nominal_routes"], review["recomputed_route_clearance"], strict=True,
+    ):
         node_id = route["node_id"]
         pad = route["launch_position_m"]
-        takeoff, arrival, _, returning, _ = route["steps"]
+        takeoff, arrival, _, returning, _ = geometry_route["steps"]
         pad_above = {**pad, "down_m": pad["down_m"] - takeoff["params"]["altitude_m"]}
         polyline = [pad, pad_above, arrival["params"], returning["params"], pad]
         if (any(other["node_id"] != node_id or other["task_id"] != route["task_id"] for other in (sortie, recorded))
@@ -108,10 +134,13 @@ def _check_routes(approval: dict, review: dict, candidate: dict) -> None:
                       recorded["arrival_nfz_edge_m"], recorded["arrival_obstacle_edge_m"])
 
 
-def verify(repo: Path = REPO_ROOT, *, exported_file: Path | None = None) -> bytes:
+def verify(repo: Path = REPO_ROOT, *, revision: int = 1, exported_file: Path | None = None) -> bytes:
     fixtures = repo / FIXTURES
-    raw = _pinned_bytes(exported_file or fixtures / APPROVAL_NAME, APPROVAL_SHA256, checkout=exported_file is None)
+    file_name, digest = APPROVALS[revision]
+    raw = _pinned_bytes(exported_file or fixtures / file_name, digest, checkout=exported_file is None)
     approval = json.loads(raw)
+    if approval.get("approval_revision", 1) != revision:
+        raise ValueError("approved_revision_mismatch")
     validation = approval["validation"]
     review = json.loads(_pinned_bytes(fixtures / validation["geometry_review_path"], validation["geometry_review_sha256"]))
     candidate = None
@@ -145,17 +174,18 @@ def _export(path: Path, content: bytes) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--revision", type=int, choices=tuple(APPROVALS), default=1)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--output", type=Path, help="write the exact approved bytes to a new local file")
     mode.add_argument("--verify-file", type=Path, help="check a previously exported file byte for byte")
     args = parser.parse_args(argv)
     try:
-        content = verify(exported_file=args.verify_file)
+        content = verify(revision=args.revision, exported_file=args.verify_file)
         if args.output is not None:
             _export(args.output, content)
             print(args.output.resolve())
         else:
-            print(APPROVAL_SHA256)
+            print(APPROVALS[args.revision][1])
     except (OSError, ValueError) as exc:
         print(f"sitl_safety_approval_invalid:{exc}", file=sys.stderr)
         return 1

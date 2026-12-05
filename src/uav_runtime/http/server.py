@@ -239,12 +239,16 @@ def main(argv=None) -> int:
     parser.add_argument("--run-id", help="Active Simulation harness identity for read-only health evidence")
     parser.add_argument("--sitl-planner-url", help="Opt-in local algorithm proposal provider (IPv4 loopback)")
     parser.add_argument("--sitl-safety-file", type=Path, help="Simulation-owned route approval for isolated SITL")
+    parser.add_argument("--sitl-single-vehicle-trial", choices=("UAV-01",),
+                        help="Review only the approved first sortie, with all three SITL nodes present")
     parser.add_argument("--read-only-model-preview", action="store_true",
                         help="Stand-alone preview diagnostics; disables telemetry and other writes")
     args = parser.parse_args(argv)
     if args.read_only_model_preview and (args.platform_url or args.platform_token_file):
         parser.error("--read-only-model-preview cannot be combined with a platform gateway")
     sitl_enabled = args.sitl_planner_url is not None or args.sitl_safety_file is not None
+    if args.sitl_single_vehicle_trial and not sitl_enabled:
+        parser.error("--sitl-single-vehicle-trial requires isolated SITL mission mode")
     if sitl_enabled and (not args.sitl_planner_url or args.sitl_safety_file is None or not args.run_id
                          or args.platform_url or args.platform_token_file or args.read_only_model_preview
                          or args.exclude_node or os.environ.get("UAV_RUNTIME_DEMO_ENABLED") == "1"):
@@ -290,7 +294,8 @@ def main(argv=None) -> int:
         try:
             routes.SITL_MISSION = SitlMission(args.sitl_planner_url, args.sitl_safety_file,
                                              registry=registry, store=routes.RUNTIME_STATE_STORE,
-                                             expected_run_id=args.run_id)
+                                             expected_run_id=args.run_id,
+                                             single_vehicle_trial=args.sitl_single_vehicle_trial)
         except ValueError as exc:
             parser.error(str(exc))
     with ExitStack() as resources:

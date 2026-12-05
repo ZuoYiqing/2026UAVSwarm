@@ -21,6 +21,31 @@ def test_fixture_export_is_exact_and_byte_changes_are_rejected(tmp_path):
     assert approval.main(["--verify-file", str(edited)]) == 1
 
 
+def test_revision_two_keeps_geometry_and_changes_only_the_return_entry_policy(tmp_path):
+    base = json.loads(approval.verify(revision=1))
+    name, digest = approval.APPROVALS[2]
+    output = tmp_path / name
+    assert approval.main(["--revision", "2", "--output", str(output)]) == 0
+    raw = approval.verify(revision=2, exported_file=output)
+    assert hashlib.sha256(raw).hexdigest() == digest
+    with pytest.raises(ValueError, match="pinned_sha256_mismatch"):
+        approval.verify(revision=1, exported_file=output)
+    revision = json.loads(raw)
+    assert revision["candidate_id"] == base["candidate_id"]
+    assert revision["world_sha256"] == base["world_sha256"]
+    assert revision["live_conditions"]["single_vehicle_trial_node_id"] == "UAV-01"
+    for previous, current in zip(base["routes"], revision["routes"], strict=True):
+        assert current["steps"][:-2] == previous["steps"][:-2]
+        assert current["steps"][-1] == previous["steps"][-1]
+        params = current["steps"][-2]["params"]
+        assert {k: params[k] for k in approval.AXES} == previous["steps"][-2]["params"]
+        assert {k: params[k] for k in approval.RETURN_STABILITY_V2} == {
+            "arrival_tolerance_m": 0.30, "hold_s": 2.0, "max_horizontal_mps": 0.15, "max_vertical_mps": 0.10,
+        }
+        assert current["landing_tolerance_m"] == 0.30
+    assert revision["live_conditions"]["landing_completion_max_3d_error_m"] == 0.40
+
+
 def test_checkout_line_endings_are_canonicalized_but_export_bytes_are_pinned(tmp_path):
     raw = approval.verify()
     file = tmp_path / approval.APPROVAL_NAME

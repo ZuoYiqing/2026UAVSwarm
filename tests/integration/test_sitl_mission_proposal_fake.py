@@ -71,14 +71,19 @@ def session(chain, monkeypatch, tmp_path):
         state.heartbeat_thread_alive = lambda: True
         state.fake_airborne = False
         state.fake_position = {"x_m": 0, "y_m": 0, "z_down_m": 0}
+        state.fake_velocity = (0.0, 0.0, 0.0)
+        state.fake_sample_at = datetime.now(timezone.utc)
+        state.fake_renewal_pending = False
+        state.fake_stall = False
         state.fake_sequence = 2
         state.autonomous_state = lambda owner=state: {"fresh": True, "armed": owner.fake_airborne, "landed_fresh": True,
-                                                      "landed_state": 2 if owner.fake_airborne else 1}
+                                                      "landed_state": 2 if owner.fake_airborne else 1,
+                                                      "mode": {"main_mode": 4, "sub_mode": 3}}
         state._position_epoch = 0
         state.local_position_evidence = lambda owner=state: {
-            "sample_timestamp": "fake-rx-stamp", "stale": False, "position_age_ms": 0,
+            "sample_timestamp": owner.fake_sample_at.isoformat(), "stale": False, "position_age_ms": 0,
             "position_sequence": owner.fake_sequence, "position_epoch": 0,
-            "local_position": dict(owner.fake_position),
+            "local_position": dict(owner.fake_position), "velocity_ned_mps": owner.fake_velocity,
         }
         state.telemetry_health_evidence = lambda system=int(node[-1]): {
             "heartbeat_fresh": True, "telemetry_fresh": True, "system_id": system, "component_id": 1,
@@ -89,6 +94,7 @@ def session(chain, monkeypatch, tmp_path):
     health.update(process_identity_valid=True, models=[{"node_id": node, "status": "ready"} for node in NODE_IDS],
                   ground_reference={**GROUND, "world_sha256_scheme": "sha256-lf-v1"})
     store.update_simulation_evidence(health)
+    bind_simulation_producer(SimpleNamespace(store=store, health=health))
     initial_context = {
         "snapshot_id": "fixture-context", "simulation_run_id": health["run_id"],
         "safety_evidence_id": "test-only", "scene_id": health["scene_id"], "map_version": health["map_version"],
@@ -97,10 +103,10 @@ def session(chain, monkeypatch, tmp_path):
     # This is a synthetic manifest, never copied into the repository or used against PX4.
     expected, _ = compile_proposal(candidate({"context": initial_context}), current=initial_context, plan_id="test")
     manifest = {
-        "contract_version": "1.0", "status": "approved", "evidence_id": "test-only",
+        "contract_version": "1.0", "approval_revision": 2, "status": "approved", "evidence_id": "test-only",
         "candidate_id": "test-only-candidate", "execution_authorized": False, "world_sha256_scheme": "sha256-lf-v1",
         "live_conditions": {
-            "all_parked_3d_tolerance_m": 0.4, "landing_entry_max_horizontal_error_m": 0.5,
+            "all_parked_3d_tolerance_m": 0.4, "landing_entry_max_horizontal_error_m": 0.3,
             "landing_entry_altitude_agl_m": [2, 4], "landing_surface_id": "ground_plane",
             "landing_ground_z_tolerance_m": 0.3, "landing_completion_max_3d_error_m": 0.4,
             "landing_min_fresh_ground_pose_samples": 3, "landing_min_ground_sample_span_s": 0.5,
@@ -109,12 +115,15 @@ def session(chain, monkeypatch, tmp_path):
         **{key: initial_context[key] for key in ("scene_id", "map_version", "coordinate_frame", "world_sha256")},
         "routes": [
             {"node_id": node, "task_id": f"task-{node}", "launch_position_m": point(0, east_by_node[node], 0),
-             "launch_tolerance_m": 0.4, "landing_tolerance_m": 0.5,
+             "launch_tolerance_m": 0.4, "landing_tolerance_m": 0.3,
              "steps": [{key: step[key] for key in ("action_type", "params", "waypoint_id", "waypoint_role") if key in step}
                        for step in expected["steps"] if step["node_id"] == node]}
             for node in ("UAV-02", "UAV-01", "UAV-03")
         ],
     }
+    for row in manifest["routes"]:
+        row["steps"][-2]["params"].update(arrival_tolerance_m=0.3, hold_s=2.0,
+                                          max_horizontal_mps=0.15, max_vertical_mps=0.10)
     approval = tmp_path / "TEST_ONLY_simulation_approval.json"
     approval.write_text(json.dumps(manifest), encoding="utf-8")
     requests, clock = [], [100.0]
@@ -123,8 +132,29 @@ def session(chain, monkeypatch, tmp_path):
         requests.append(deepcopy(request))
         return candidate(request)
 
+    def simulate_hover_sample_and_renewal(seconds):
+        clock[0] += seconds
+        for owner in registry.list_vehicles():
+            state = owner.session
+            if state.fake_stall or not state.fake_renewal_pending:
+                continue
+            started = state.fake_sample_at
+            finished = max(datetime.now(timezone.utc), started + timedelta(microseconds=10))
+            published = finished + timedelta(microseconds=10)
+            calibration, status = store.coordinate_calibration(owner.config.node_id)
+            assert status == "calibrated"
+            calibration.update(
+                calibration_version=f"{calibration['local_origin_id']}:{published.isoformat()}",
+                source_timestamp=published.isoformat(),
+                evidence={"capture_window": {"started_at": started.isoformat(), "finished_at": finished.isoformat()}},
+            )
+            store.update_coordinate_calibration(calibration)
+            state.fake_sequence += 1
+            state.fake_sample_at = published + timedelta(microseconds=10)
+            state.fake_renewal_pending = False
+
     mission = SitlMission("http://127.0.0.1:1/api/algorithm/sitl-preview", approval, registry=registry, store=store,
-                          provider=provider, clock=lambda: clock[0])
+                          provider=provider, clock=lambda: clock[0], sleep=simulate_hover_sample_and_renewal)
     monkeypatch.setattr(routes, "SITL_MISSION", mission)
 
     previous_takeoff = routes.Px4SitlBackend.execute_takeoff_action
@@ -145,6 +175,16 @@ def session(chain, monkeypatch, tmp_path):
         sample.update(down=kwargs["scene_down_m"], sequence=backend.session.fake_sequence,
                       sample_timestamp=datetime.now(timezone.utc).isoformat())
         backend.session.fake_position = {"x_m": sample["north"], "y_m": sample["east"], "z_down_m": sample["down"]}
+        if "max_horizontal_mps" in kwargs:
+            assert kwargs["altitude_tolerance_m"] == 0.3 and kwargs["hold_s"] == 2.0
+            assert kwargs["max_horizontal_mps"] == 0.15 and kwargs["max_vertical_mps"] == 0.10
+            sample["velocity_ned_mps"] = (0.0, 0.0, 0.0)
+            out["completion_evidence"].update(settled=True, hold_s=2.0)
+            out["restored"] = {"restored": True, "observed_main_mode": 4, "observed_sub_mode": 3,
+                               "position_cursor": backend.session.fake_sequence + 1, "position_epoch": 0}
+            backend.session.fake_sequence += 2
+            backend.session.fake_sample_at = datetime.fromisoformat(sample["sample_timestamp"]) + timedelta(microseconds=10)
+            backend.session.fake_renewal_pending = True
         return out
 
     def hold(backend, **kwargs):
@@ -240,6 +280,60 @@ def test_same_candidate_preview_confirmation_and_three_verified_arrivals(session
     })[0] == 409
 
 
+def enable_single_vehicle_trial(session):
+    session.mission.single_vehicle_trial = "UAV-01"
+    session.manifest["live_conditions"]["single_vehicle_trial_node_id"] = "UAV-01"
+    session.manifest["routes"].sort(key=lambda route: route["node_id"])
+    session.approval.write_text(json.dumps(session.manifest), encoding="utf-8")
+    provider = session.mission.provider
+
+    def change_order(request):
+        bundle = provider(request)
+        bundle["proposal"]["execution_order"].sort()
+        return bundle
+
+    session.mission.provider = change_order
+
+
+def test_approved_single_vehicle_trial_only_dispatches_uav01(session):
+    enable_single_vehicle_trial(session)
+    _, view = preview()
+    assert view["result"] == "ready" and view["execution_authorized"] is False
+    assert len(view["candidate"]["assignments"]) == 3
+    assert view["plan"]["single_vehicle_trial_node_id"] == "UAV-01"
+    assert len(view["plan"]["steps"]) == 5
+    assert {step["node_id"] for step in view["plan"]["steps"]} == {"UAV-01"}
+    assert not session.captures and not session.store.recent_actions(limit=100)
+
+    _, run = execute(view)
+    assert run["result"] == "completed" and run["single_vehicle_trial_node_id"] == "UAV-01", run
+    assert len(run["step_outcomes"]) == len(session.captures) == 5
+    assert run["waypoints_total"] == run["waypoints_reached"] == 1
+    landing = run["step_outcomes"][-1]["evidence"]["sitl_landing"]
+    assert landing["landed"] is True and landing["armed"] is False
+    entry = landing["entry"]
+    assert entry["position_sequence"] > entry["post_restore_position_cursor"]
+    assert entry["speed_mps"] == {"horizontal": 0.0, "vertical": 0.0}
+    renewal = entry["landing_calibration"]
+    assert renewal["remaining_ms"] >= renewal["required_remaining_ms"] == 56000
+    assert renewal["capture_window"]["finished_at"] <= renewal["source_timestamp"] <= entry["sample_timestamp"]
+    for node in ("UAV-02", "UAV-03"):
+        peer = session.registry.get_vehicle(node).session
+        assert peer.calls == [] and peer.fake_airborne is False
+
+
+def test_single_vehicle_trial_requires_approval_and_parked_peers(session):
+    session.mission.single_vehicle_trial = "UAV-01"
+    _, view = preview()
+    assert view["failure_reason"] == "sitl_single_vehicle_trial_not_approved"
+    enable_single_vehicle_trial(session)
+    _, view = preview()
+    assert view["result"] == "ready"
+    session.registry.get_vehicle("UAV-03").session.fake_position["x_m"] = 0.5
+    _, run = execute(view)
+    assert run["failure_reason"] == "launch_position_outside_approval" and not session.captures
+
+
 @pytest.mark.parametrize("changed,reason", [
     ("stale_health", "fresh_simulation_health_required"), ("world", "simulation_approval_scene_mismatch"),
     ("no_approval", "simulation_approval_unavailable"), ("stale_position", "current_calibrated_position_required"),
@@ -266,6 +360,31 @@ def test_preview_refuses_missing_or_mismatched_safety_evidence(session, changed,
     assert view["result"] == "blocked" and view["failure_reason"] == reason, view
     assert view["execution_authorized"] is False and view["plan"] is None
     assert session.requests == session.captures == []
+
+
+@pytest.mark.parametrize("change,reason", [
+    ("old_revision", "simulation_approval_revision_required"),
+    ("missing_tolerance", "return_settling_parameters_required"),
+    ("loose_tolerance", "invalid_return_settling_parameters"),
+    ("loose_speed", "invalid_return_settling_parameters"),
+    ("outbound_speed", "return_settling_only_before_land"),
+])
+def test_approved_return_limits_cannot_be_guessed_or_broadened(session, change, reason):
+    steps = session.manifest["routes"][0]["steps"]
+    if change == "old_revision":
+        session.manifest.pop("approval_revision")
+    elif change == "missing_tolerance":
+        steps[-2]["params"].pop("arrival_tolerance_m")
+    elif change == "loose_tolerance":
+        steps[-2]["params"]["arrival_tolerance_m"] = 1.0
+    elif change == "loose_speed":
+        steps[-2]["params"]["max_vertical_mps"] = 0.20
+    else:
+        steps[1]["params"]["max_horizontal_mps"] = 0.15
+    session.approval.write_text(json.dumps(session.manifest), encoding="utf-8")
+    _, view = preview()
+    assert view["failure_reason"] == reason and view["plan"] is None, view
+    assert view["execution_authorized"] is False and not session.requests and not session.captures
 
 
 @pytest.mark.parametrize("change,reason", [
@@ -458,9 +577,14 @@ def test_unconfigured_route_and_untrusted_connection_are_not_demo(session, monke
 
 
 @pytest.mark.parametrize("failure,reason", [
-    ("drift", "landing_entry_outside_approval"),
-    ("height", "landing_entry_outside_approval"),
-    ("old_return", "verified_return_sample_required"),
+    ("drift", "landing_entry_position_drift"),
+    ("height", "landing_entry_position_drift"),
+    ("old_return", "landing_entry_not_settled"),
+    ("speed", "landing_entry_not_settled"),
+    ("missing_speed", "landing_entry_not_settled"),
+    ("nan_speed", "landing_entry_not_settled"),
+    ("no_renewal", "landing_calibration_renewal_unavailable"),
+    ("capture_before_hover", "landing_calibration_renewal_unavailable"),
     ("peer_drift", "launch_position_outside_approval"),
 ])
 def test_landing_entry_uses_tighter_approved_evidence(session, monkeypatch, failure, reason):
@@ -475,6 +599,24 @@ def test_landing_entry_uses_tighter_approved_evidence(session, monkeypatch, fail
                 backend.session.fake_position["z_down_m"] = -1
             elif failure == "old_return":
                 backend.session.fake_sequence -= 1
+                backend.session.fake_stall = True
+            elif failure == "speed":
+                backend.session.fake_velocity = (0.3, 0.0, 0.05)
+            elif failure == "missing_speed":
+                backend.session.fake_velocity = None
+            elif failure == "nan_speed":
+                backend.session.fake_velocity = (0, 0, float("nan"))
+            elif failure == "no_renewal":
+                backend.session.fake_stall = True
+            elif failure == "capture_before_hover":
+                backend.session.fake_stall = True
+                calibration, _ = session.store.coordinate_calibration(f"UAV-0{backend.session.config.target_system}")
+                finished = backend.session.fake_sample_at - timedelta(microseconds=10)
+                session.store.update_coordinate_calibration({
+                    **calibration, "calibration_version": "fresh-but-before-hover", "source_timestamp": finished.isoformat(),
+                    "evidence": {"capture_window": {"started_at": (finished - timedelta(seconds=1)).isoformat(),
+                                                    "finished_at": finished.isoformat()}},
+                })
             else:
                 session.registry.get_vehicle("UAV-01").session.fake_position["x_m"] += 0.41
         return result

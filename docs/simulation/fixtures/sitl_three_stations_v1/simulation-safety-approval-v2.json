@@ -1,0 +1,259 @@
+{
+  "contract_version": "1.0",
+  "status": "approved",
+  "scope": "pinned_sitl_static_geometry_with_live_runtime_guards",
+  "execution_authorized": false,
+  "evidence_id": "sim-sitl-three-47c7a87d30868eaf4d25-approval-v2",
+  "candidate_id": "algo-sitl-three-47c7a87d30868eaf4d25",
+  "candidate_sha256_lf": "b064020ec0304d0849cdb8d28e1d19bd36dcf01c91dff3ad56f27716fad04463",
+  "scene_id": "simple_recon_v0_1",
+  "map_version": "simple_recon_v0_1-map-1",
+  "coordinate_frame": "scene_ned",
+  "world_name": "simple_recon_v0_1",
+  "world_sha256": "3e6530038c11722d580b9a14a119c93bbedf210139a416b2d6e0efbd1bedf583",
+  "world_sha256_scheme": "sha256-lf-v1",
+  "simulation_baseline_commit": "7aa90fa86306802c7ebbd0e819e473fad3745d61",
+  "live_conditions": {
+    "actual_run_identity": "Fresh integrated health with matching world hash, monotonically advancing clock, managed Gazebo/PX4 identities, and exactly the expected three mission models. Match Runtime run_id and calibration epoch; observe Gazebo independently.",
+    "start_and_parked": "Require current usable common positions for all three, landed and disarmed. Every aircraft (including prior sorties) stays within its own ground-center tolerance until its sortie.",
+    "all_parked_3d_tolerance_m": 0.4,
+    "landing_entry_max_horizontal_error_m": 0.3,
+    "takeoff_and_descent_max_horizontal_deviation_m": 0.5,
+    "landing_entry_altitude_agl_m": [
+      8,
+      12
+    ],
+    "landing_surface_id": "ground_plane",
+    "landing_ground_z_tolerance_m": 0.3,
+    "landing_completion_max_3d_error_m": 0.4,
+    "landing_min_fresh_ground_pose_samples": 3,
+    "landing_min_ground_sample_span_s": 0.5,
+    "cruise_max_3d_path_deviation_m": 2.0,
+    "hold_max_3d_error_to_arrival_m": 3.0,
+    "measured_center_separation_min_m": 7.0,
+    "max_pose_wall_time_gap_s": 1.0,
+    "execution_policy": "Human confirmation of this exact Runtime preview; finish each aircraft and verify ground, landed and disarmed before launching the next. Execute only via Runtime. Missed condition invalidates acceptance; do not dispatch the next unsafe action.",
+    "conditional_min_center_separation_m": 7.1,
+    "conditional_min_nfz_body_clearance_m": 2.648039,
+    "conditional_min_obstacle_body_clearance_m": 6.219071,
+    "single_vehicle_trial_node_id": "UAV-01"
+  },
+  "environment": {
+    "scope": "isolated_sitl_only",
+    "wsl_distribution": "Ubuntu",
+    "px4_commit": "171f0f38cffa95f28d5e159f7aaf7599756f9e0e",
+    "gazebo_sim_version": "8.14.0",
+    "px4_model": "gz_x500_mono_cam",
+    "installed_model_sdf_hashes_sha256": {
+      "x500_base": "e807dca3406f7cd5cb3d545898601c3ec17e0e5242e25cf467a69df1812cf436",
+      "x500": "cb76a4afd439f253a8c516b1fcd3528f80347619cfa46bebb620557054fbf125",
+      "x500_mono_cam": "458d1a09d522ea62bb8027c34c5a3ffd24547ebc17655b0ae7a86b5cc99ebee6",
+      "mono_cam": "405f2f9d973b6b75379a418865ee18b3d27f936322d85e17beced04bdd09ef6e"
+    },
+    "airframe_collision_count": 9,
+    "airframe_discrete_enclosing_radius_m": 0.527883,
+    "airframe_conservative_collision_radius_m": 0.55,
+    "expected_vehicle_identities": {
+      "UAV-01": {
+        "gazebo_model_name": "x500_mono_cam_0",
+        "system_id": 1,
+        "component_id": 1,
+        "command_endpoint": "udpin:127.0.0.1:14540",
+        "px4_mavlink_local_port": 14580
+      },
+      "UAV-02": {
+        "gazebo_model_name": "x500_mono_cam_1",
+        "system_id": 2,
+        "component_id": 1,
+        "command_endpoint": "udpin:127.0.0.1:14541",
+        "px4_mavlink_local_port": 14581
+      },
+      "UAV-03": {
+        "gazebo_model_name": "x500_mono_cam_2",
+        "system_id": 3,
+        "component_id": 1,
+        "command_endpoint": "udpin:127.0.0.1:14542",
+        "px4_mavlink_local_port": 14582
+      }
+    }
+  },
+  "validation": {
+    "geometry_review_evidence_id": "sim-sitl-three-47c7a87d30868eaf4d25-geom-v1",
+    "geometry_review_path": "simulation-candidate-review-v1.json",
+    "geometry_review_sha256": "b73cbdcbb55cfafdda87ff64937c51692dedb9923a827be280e2bc7653edd41e",
+    "runtime_guard_commit": "eb2ae8e0f82d14f2e4c856c8f4fcaa18d5758aea",
+    "previous_parked_preflight": {
+      "run_id": "0790a860cc5447f498c9ec90a469c88b",
+      "summary_path": "parked-preflight-20261201-Uybwj2Wi/summary.json",
+      "summary_sha256": "62d31f8efd82a65fd4cf40f47c3bf9f20794cc031c5f01389e5256e1d3a3e966",
+      "cleanup_path": "parked-preflight-20261201-Uybwj2Wi/cleanup.txt",
+      "cleanup_sha256": "773efc87984c9343e577012cb78c5b7e7f000cbe9b0f3ed5a93b26585a1103ae",
+      "use": "stationary simulator and observer verification only; this stopped run confers no live authority"
+    },
+    "joint_flight_completed": false,
+    "previous_approval_sha256": "b5337e724754fc65149334feb5ea21cc23309000a4ce56b9ca960f2038131de4",
+    "return_stability_flight_validated": false
+  },
+  "routes": [
+    {
+      "node_id": "UAV-01",
+      "task_id": "T1",
+      "launch_position_m": {
+        "north_m": 0,
+        "east_m": 0,
+        "down_m": 0
+      },
+      "launch_tolerance_m": 0.4,
+      "steps": [
+        {
+          "action_type": "takeoff",
+          "params": {
+            "altitude_m": 10
+          }
+        },
+        {
+          "action_type": "goto",
+          "params": {
+            "north_m": -22,
+            "east_m": 0,
+            "down_m": -10
+          },
+          "waypoint_id": "arrival-south-centre",
+          "waypoint_role": "arrival"
+        },
+        {
+          "action_type": "hold_position",
+          "params": {
+            "hold_s": 5
+          }
+        },
+        {
+          "action_type": "goto",
+          "params": {
+            "north_m": 0,
+            "east_m": 0,
+            "down_m": -10,
+            "arrival_tolerance_m": 0.3,
+            "hold_s": 2.0,
+            "max_horizontal_mps": 0.15,
+            "max_vertical_mps": 0.1
+          },
+          "waypoint_id": "return-uav-01",
+          "waypoint_role": "transit"
+        },
+        {
+          "action_type": "land",
+          "params": {}
+        }
+      ],
+      "landing_tolerance_m": 0.3
+    },
+    {
+      "node_id": "UAV-02",
+      "task_id": "T2",
+      "launch_position_m": {
+        "north_m": 0,
+        "east_m": 8,
+        "down_m": 0
+      },
+      "launch_tolerance_m": 0.4,
+      "steps": [
+        {
+          "action_type": "takeoff",
+          "params": {
+            "altitude_m": 10
+          }
+        },
+        {
+          "action_type": "goto",
+          "params": {
+            "north_m": -22,
+            "east_m": 17,
+            "down_m": -10
+          },
+          "waypoint_id": "arrival-south-east",
+          "waypoint_role": "arrival"
+        },
+        {
+          "action_type": "hold_position",
+          "params": {
+            "hold_s": 5
+          }
+        },
+        {
+          "action_type": "goto",
+          "params": {
+            "north_m": 0,
+            "east_m": 8,
+            "down_m": -10,
+            "arrival_tolerance_m": 0.3,
+            "hold_s": 2.0,
+            "max_horizontal_mps": 0.15,
+            "max_vertical_mps": 0.1
+          },
+          "waypoint_id": "return-uav-02",
+          "waypoint_role": "transit"
+        },
+        {
+          "action_type": "land",
+          "params": {}
+        }
+      ],
+      "landing_tolerance_m": 0.3
+    },
+    {
+      "node_id": "UAV-03",
+      "task_id": "T3",
+      "launch_position_m": {
+        "north_m": 0,
+        "east_m": -8,
+        "down_m": 0
+      },
+      "launch_tolerance_m": 0.4,
+      "steps": [
+        {
+          "action_type": "takeoff",
+          "params": {
+            "altitude_m": 10
+          }
+        },
+        {
+          "action_type": "goto",
+          "params": {
+            "north_m": 25,
+            "east_m": -17,
+            "down_m": -10
+          },
+          "waypoint_id": "arrival-north-west",
+          "waypoint_role": "arrival"
+        },
+        {
+          "action_type": "hold_position",
+          "params": {
+            "hold_s": 5
+          }
+        },
+        {
+          "action_type": "goto",
+          "params": {
+            "north_m": 0,
+            "east_m": -8,
+            "down_m": -10,
+            "arrival_tolerance_m": 0.3,
+            "hold_s": 2.0,
+            "max_horizontal_mps": 0.15,
+            "max_vertical_mps": 0.1
+          },
+          "waypoint_id": "return-uav-03",
+          "waypoint_role": "transit"
+        },
+        {
+          "action_type": "land",
+          "params": {}
+        }
+      ],
+      "landing_tolerance_m": 0.3
+    }
+  ],
+  "approval_revision": 2
+}

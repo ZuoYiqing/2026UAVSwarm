@@ -34,6 +34,33 @@ def test_calibration_measures_translation_from_independent_world_and_local_sampl
     assert all(result["evidence"]["physical_axes_exercised"].values())
 
 
+def test_readonly_calibration_records_capture_window_separate_from_publication(monkeypatch):
+    timestamps = iter(["2026-12-04T00:00:00Z", "2026-12-04T00:00:03Z", "2026-12-04T00:00:04Z"])
+    monkeypatch.setattr(cal.harness, "utc_now", lambda: next(timestamps))
+    context = {"run_id": "run-1", "origin": {"ref_timestamp": 1}, "process_identity": {"pid": 12}}
+
+    def origin(_vehicle, *, include_sample=False):
+        if include_sample:
+            return {"context": context, "sample": {"time_boot_ms": 1}}
+        return context
+
+    monkeypatch.setattr(cal, "read_origin_context", origin)
+    monkeypatch.setattr(cal, "capture_poses", lambda *_: [])
+    monkeypatch.setattr(cal, "pair_samples", lambda *a, **k: _pairs())
+    vehicle = {"node_id": "UAV-01", "gazebo_model_name": "x500_mono_cam_0",
+               "spawn_ned": {"x_m": 0, "y_m": 0, "z_m": 0}}
+    result, = cal.capture_readonly_calibrations(
+        {"vehicles": [vehicle], "world_name": "local-test", "scene_id": "test"}, interpolate=True,
+    )
+    assert result["source_timestamp"] == "2026-12-04T00:00:04Z"
+    assert result["evidence"]["capture_window"] == {
+        "started_at": "2026-12-04T00:00:00Z", "finished_at": "2026-12-04T00:00:03Z",
+    }
+    sent = prepare_publication(result, now=datetime(2026, 12, 4, 0, 0, 5, tzinfo=timezone.utc).timestamp())
+    assert sent["evidence"]["capture_window"] == result["evidence"]["capture_window"]
+    assert sent["valid_for_ms"] == 59000
+
+
 @pytest.mark.parametrize("key", ["run_id", "origin", "process_identity"])
 def test_calibration_rejects_restart_or_origin_reset(key):
     result = _calibration()

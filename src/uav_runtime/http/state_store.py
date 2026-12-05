@@ -835,6 +835,15 @@ class RuntimeStateStore:
         """
         return self._coordinate_calibration(node_id)
 
+    def calibration_remaining_ms(self, calibration: dict[str, Any]) -> int:
+        """Conservatively combine source and local receipt validity budgets."""
+        sampled_at = self._fresh_source_time(calibration)
+        if sampled_at is None:
+            return 0
+        life = calibration["valid_for_ms"]
+        return max(0, int(min(life - calibration["evidence_age_ms"],
+                              life - max(0.0, (self._clock() - sampled_at) * 1000))))
+
     def ground_landing_context(self, node_id: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
         """Read version-bound static geometry with this node's live calibration.
 

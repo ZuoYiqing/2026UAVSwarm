@@ -17,6 +17,8 @@
 
 Runtime 启动时通过 `--sitl-planner-url http://127.0.0.1:<algorithm-port>/api/algorithm/sitl-preview` 配置算法负责的本机 HTTP 入口、`--sitl-safety-file <本机 Simulation 批准文件>` 指定仿真审核结果。两项必须成对，并给 `--run-id <本次 Simulation run>`、使用有三机的隔离 SITL 配置和遥测。不能同时启用平台网关、单机排除、演习覆盖或模型仅预览模式。调用仅向配置好的 loopback 入口发 JSON，不从浏览器接收 URL、航点、Plan IR 或批准文件路径。
 
+可选 `--sitl-single-vehicle-trial UAV-01` 只用于第一次单机复验。批准文件必须显式包含 `live_conditions.single_vehicle_trial_node_id:"UAV-01"`，且 UAV-01 必须已经是算法与仿真共同认可的第一架。Runtime 先比对完整三机计划，预览保留三个 `candidate.assignments`，但 `plan.steps` 只含获批的 UAV-01 架次。`plan.mission_type` 为 `sitl_single_vehicle_return_trial`，计划与执行回执携带 `single_vehicle_trial_node_id:"UAV-01"`。仍需三机同 run 的停泊证据、人工确认和逐步 Policy；不向 UAV-02/03 下发计划内动作。通过时计 **1/1**，不是三机 L4 的 **3/3**。此参数既不由网页选择，也不接受其他机号。现有三机页面不确认此单机计划类型；页面未单独适配时，由操作员审阅这五步后，通过同一只接收 `preview_id` 的本机 Runtime 确认接口显式确认。
+
 Runtime 发 `{"contract_version":"1.0","objective": "...","context":{...}}`。context 含 `snapshot_id / scene_id / map_version / coordinate_frame:"scene_ned" / simulation_run_id / safety_evidence_id / world_sha256` 和 `fleet`（节点、公用坐标、armed 状态与样本序列来自 Runtime）。算法将本次身份变量原样带回 `proposal` 和 `context`，并在 context 加上 `waypoints:[{"waypoint_id":"...","position_m":{"north_m":...,"east_m":...,"down_m":...}}]`。响应外层 `{"proposal": {...}, "context": {...}}`。
 
 `fleet[]`：`node_id`、`connected:true`、`stale:false`、`armed:false`、`landed:true`，以及 `spatial:{frame:"scene_ned",public_position_usable:true,position_m,sample_timestamp,position_sequence,position_epoch}`。这些字段是本次调用的各节点采样，不代表持续有效。
@@ -27,13 +29,17 @@ Runtime 发 `{"contract_version":"1.0","objective": "...","context":{...}}`。co
 
 ## 同一份安全证据：Simulation 到 Runtime
 
-Simulation 发布本机文件，其他人不能替其签发。v1.0 字段：`contract_version:"1.0"`、`status:"approved"`、`execution_authorized:false`、`candidate_id`、`evidence_id`、`scene_id`、`map_version`、`coordinate_frame:"scene_ned"`、`world_sha256` 和 `world_sha256_scheme:"sha256-lf-v1"`。只通过几何复核的 `geometry_pass` 不被接纳。按实际执行顺序的 `routes[]` 每项含 `node_id / task_id / launch_position_m / launch_tolerance_m / landing_tolerance_m / steps[]`；步骤核对 Runtime 动作名、参数及 GOTO 的 `waypoint_id / waypoint_role`。完整批准文件的指纹保留在回执 `simulation_approval_sha256`。其他实验环境、独立巡逻和合成 fixture 的通过不能替代真实 Simulation 证据。
+Simulation 发布本机文件，其他人不能替其签发。传输仍为 `contract_version:"1.0"`，需要显式 `approval_revision:2`；旧版批准或只通过几何复核的 `geometry_pass` 均不可用。其余字段为 `status:"approved"`、`execution_authorized:false`、`candidate_id / evidence_id / scene_id / map_version`、`coordinate_frame:"scene_ned"`、`world_sha256 / world_sha256_scheme:"sha256-lf-v1"`。按实际执行顺序的 `routes[]` 含 `node_id / task_id / launch_position_m / launch_tolerance_m / landing_tolerance_m / steps[]`；Runtime 先逐步对账动作、坐标、参数和 `waypoint_id / waypoint_role`，再从批准文件向每机 LAND 前最后一个返台 `transit` GOTO 绑定 `arrival_tolerance_m:0.30`、`hold_s:2.0`、`max_horizontal_mps:0.15`、`max_vertical_mps:0.10`，并再次核对完整计划。缺参即拒绝；返台误差上限不得大于 LAND 入口和落台完成门槛。其余 GOTO（含通用接口）不启用这组速度判据。完整批准文件的指纹保留在回执 `simulation_approval_sha256`。
 
-静态批准按 scene/map/world 绑定（不按健康信封 TTL 作废）；实际预览和**每架**起飞前仍要有同一活跃仿真 run 的新鲜 integrated health、标定、地面参考和三机同 run landed/disarmed、泊位 3D 误差 ≤0.40m（含刚完成的飞机）。`live_conditions` 定义上述泊位范围、LAND 入口水平误差（≤0.50m）与 AGL、本台三维及地面高度容差、最少新鲜地面样本/稳定时窗及位置样本年龄。LAND 入口必须有本轮返台 GOTO 的新样本与随后同 epoch 的台上方位置；通用 1m GOTO 到达不等于可以下降。3 个以上新鲜地面样本、稳定 ≥0.5s、落地且 disarm、位置在本机台证实后才允许新架次。Runtime 不替 Simulation 的独立连续轨迹、净空或最小机间距验收。既有 Policy Gate、动作互斥及完成判据不放宽。
+静态批准按 scene/map/world 绑定（不按健康信封 TTL 作废）；实际预览和**每架**起飞前仍要有同一活跃仿真 run 的新鲜 integrated health、标定、地面参考和三机同 run landed/disarmed、泊位 3D 误差 ≤0.40m（含刚完成的飞机）。`live_conditions` 定义上述泊位范围、LAND 入口水平误差（≤0.30m）与 AGL、本台三维及地面高度容差、最少新鲜地面样本/稳定时窗及位置样本年龄。
+
+返台 GOTO 使用同一 `LOCAL_POSITION_NED` 帧里的位置和 `vx / vy / vz`，速度缺失或非有限时不按零处理。连续 2 秒须同时符合位置、水平速度和绝对垂直速度限制；超限或样本间隔超过 0.5 秒重新计时。恢复到 `AUTO_LOITER` 后，计划内 LAND 至多等 2 秒取得严格晚于模式恢复游标的同 run/epoch 位速样本，再核对台上方位置和速度；位置漂移与速度超限分别报告 `landing_entry_position_drift`、`landing_entry_not_settled`。不改操作员独立 LAND 的受控恢复入口。
+
+LAND 下发前还要在恢复悬停后取得新的同几何标定。Runtime 最多等 20 秒（含等待新位速样本），要求 `evidence.capture_window.started_at / finished_at` 为带时区的采集时间，整个窗口落在这次已确认的悬停内，且标定至少剩 56 秒有效期（LAND 默认命令、两路证据流各 10 秒，观测 25 秒，余量 1 秒）。证据不够则拒绝执行该步，不自动补动作。成功回执的 `evidence.sitl_landing.entry` 保留位置、速度、恢复游标以及实际接纳的标定版本、源时间、采集窗口和剩余时长。落台仍需新鲜 landed/disarmed、地面与 ≤0.40m 三维误差，至少 3 个新样本稳定 ≥0.5 秒，然后才允许下一架次。Runtime 不替代 Simulation 的独立实测落点、净空或机间距验收。
 
 标定 `calibration_version` 含采样时间，不是几何身份。动作期间仅接纳同仿真 run、同 PX4/Gazebo 原点与进程上下文、同会话 position epoch、同 scene/map 及**逐轴完全相同** NED 平移的新鲜重证。真实平移变化、换原点/地图/run、旧样本回放、过期及动作中变了又改回均不可替代原动作证据。Runtime 不修改标定 TTL，不将新测量的不同平移强行视作续期。
 
-常见拒绝：`fresh_simulation_health_required`、`simulation_approval_invalid`、`simulation_run_changed`、`plan_not_approved_by_simulation`、`explicit_execution_order_required`、`complete_flight_sequence_required`、`sitl_reviewed_preview_required`、`landing_entry_outside_approval`、`verified_return_sample_required`、`landing_pad_completion_unverified`。不能把失败/超时自动改成批准重试。
+常见拒绝：`fresh_simulation_health_required`、`simulation_approval_invalid`、`simulation_approval_revision_required`、`simulation_run_changed`、`plan_not_approved_by_simulation`、`return_settling_parameters_required`、`invalid_return_settling_parameters`、`sitl_reviewed_preview_required`、`sitl_single_vehicle_trial_not_approved`、`landing_entry_not_settled`、`landing_entry_position_drift`、`landing_entry_outside_approval`、`landing_calibration_renewal_unavailable`、`verified_return_sample_required`、`landing_pad_completion_unverified`。不能把失败/超时自动改成批准重试。
 
 待联合验收提供：Simulation 发布的批准文件和持续的 health/标定、算法受控入口、前端真实请求及人工确认、同一运行的逐步回执/到达样本/落地/截图/耗时。
 
