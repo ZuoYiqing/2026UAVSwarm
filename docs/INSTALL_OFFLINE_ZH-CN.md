@@ -452,15 +452,15 @@ UAV_SIM_NO_AUTOCALIB=1 bash simulation/px4_gazebo/scripts/start_three_uav.sh \
   --headless --config simulation/px4_gazebo/config/three_uav_mono_cam_sitl.json
 ```
 
-**期望：** 命令跑完后，三个端口都绑上：
+Harness 启动后，先核对三架 PX4 的本地端口。Runtime 在第 5 步接管接收端口 14540–14542。
 
 ```bash
-for p in 14540 14541 14542; do
-  ss -uln | grep -q "127.0.0.1:$p" && echo "$p OK" || echo "$p 未绑定"
+for p in 14580 14581 14582; do
+  ss -Huln | grep -q ":$p[[:space:]]" && echo "$p OK" || echo "$p 未绑定"
 done
 ```
 
-**三个都 OK 才能继续。** 任何一个未绑定 → 检查 RTF（见 7.6）。
+三个 PX4 端口均出现后继续。若有缺失，检查 Harness 的启动日志和 RTF（见 7.6）。
 
 ### 第 2 步：拿 run_id
 
@@ -500,8 +500,10 @@ PYTHONPATH=src python3 -B -m uavswarm_llm_lab.sitl_three_stations_http \
 
 ```bash
 cd "$REPO"
+export UAV_RUNTIME_VEHICLE_CONFIG="$REPO/config/vehicles.sitl.json"
 PYTHONPATH="$REPO/src" UAV_RUNTIME_TELEMETRY_ENABLED=1 \
 python3 -B -m uav_runtime.http.server \
+  --vehicle-config "$UAV_RUNTIME_VEHICLE_CONFIG" \
   --run-id "$RUN" \
   --sitl-planner-url http://127.0.0.1:18766/api/algorithm/sitl-preview \
   --sitl-safety-file /tmp/approval-v2.json \
@@ -590,50 +592,24 @@ Runtime 的回执只能证明"Runtime 认为自己成功了"，不能证明"飞�
 
 ### 7.4.1 启动观察器
 
+在已按本节前文启动相机版仿真的 WSL 发行版和用户下运行。需要可导入 `gz.msgs10` 和 `gz.transport13` 的 Python、受管理的 PX4 与 Gazebo 进程，以及批准所固定的场景、世界和已安装机型。使用启动仿真的同一份 checkout 和相同的 `UAV_SIM_RUNTIME_ROOT` 设置。
+
 ```bash
 cd "$REPO"
-
-# ⚠️ 关键：--runtime-root 要指到 px4_gazebo 这一层，不是 .runtime
-RUNTIME_ROOT="$(readlink -f "$REPO/.runtime")/px4_gazebo"
-
-# 确认这个目录下真的有 harness_state.json
-ls "$RUNTIME_ROOT/harness_state.json"
-
-PYTHONPATH="$REPO" \
+evidence_dir="$(mktemp -d -t uav01-observe.XXXXXX)"
+printf 'Gazebo evidence: %s\n' "$evidence_dir"
 python3 -B simulation/px4_gazebo/scripts/observe_sitl_gazebo_poses.py \
-  --repo "$REPO" \
-  --runtime-root "$RUNTIME_ROOT" \
-  --run-id "$RUN" \
-  --approval-revision 2 \
-  --output /tmp/gazebo-poses.jsonl \
-  --duration 600
+  --approval-revision 2 --output "$evidence_dir/gazebo-poses.jsonl" --duration 600
 ```
 
-**⚠️ 最常见的错误：**
+观察器使用 Harness 的目录解析规则，默认读 `<repo>/.runtime/px4_gazebo/harness_state.json`。显式传 `--runtime-root` 时，值必须是直接包含该文件的目录。缺文件时会报告 `harness_state_not_found` 和完整路径。它读取并固定状态文件中的 `run_id`，可额外用 `--run-id` 断言期望值。观察器从已核验的 Gazebo 进程读取 `GZ_PARTITION`、`GZ_IP`，无需为观察终端另设。
+
+把上一步打印的证据目录用于第二个终端。文件首行 `capture_start` 提供运行和世界标识。收到 `poses` 后才开始试验。
 
 ```bash
-# ❌ 错：.runtime 少一层，会报 managed_run_or_world_changed
---runtime-root "$(readlink -f .runtime)"
-
-# ✅ 对：要往下走一层 px4_gazebo
---runtime-root "$(readlink -f .runtime)/px4_gazebo"
+head -n 1 "$evidence_dir/gazebo-poses.jsonl"
+grep -m 1 '"kind":"poses"' "$evidence_dir/gazebo-poses.jsonl"
 ```
-
-**`harness_state.json` 的实际位置：**
-
-```
-<repo>/.runtime/px4_gazebo/harness_state.json
-                  ^^^^^^^^^^ 这一层
-```
-
-**验证启动成功：**
-
-```bash
-sleep 5
-wc -l /tmp/gazebo-poses.jsonl     # 应该开始有行
-```
-
-**如果报 `managed_run_or_world_changed`：** 先检查 `--runtime-root` 这一层对不对（见上）。
 
 ### 7.4.2 观察器要一直开着
 
@@ -643,20 +619,27 @@ wc -l /tmp/gazebo-poses.jsonl     # 应该开始有行
 ### 7.4.3 用位姿文件判定落台
 
 ```bash
-python3 - <<'PY'
+python3 - "$evidence_dir/gazebo-poses.jsonl" <<'PY'
 import json
-rows = [json.loads(l) for l in open('/tmp/gazebo-poses.jsonl') if l.strip()]
-print(f"样本 {len(rows)} 条")
-# 看最后的落点
-last = rows[-1]
-print(json.dumps(last, ensure_ascii=False, indent=2)[:800])
+import sys
+with open(sys.argv[1], encoding="utf-8") as stream:
+    rows = [json.loads(line) for line in stream]
+assert rows[0]["kind"] == "capture_start"
+assert rows[-1]["kind"] == "capture_end" and rows[-1]["status"] == "recorded"
+print("run", rows[0]["run_id"], "world", rows[0]["world_sha256"])
+samples = [row for row in rows if row["kind"] == "poses"]
+print("样本数", len(samples))
+for row in samples[-10:]:
+    pose = row["vehicles"]["UAV-01"]
+    print(row["receive_unix_ns"], pose["scene_ned_m"], pose["pad_center_error_3d_m"])
 PY
 ```
 
 **判定：**
-- 落地后 z 接近地面高度
-- 水平位置距台心 ≤ 0.40 m（三维误差）
-- 有接地后的连续样本
+
+- 用时间戳核对同一 run 的文件从起飞前覆盖到 LAND 结案后，核对世界和批准摘要与预览一致。
+- LAND 之后至少有 3 个连续新鲜样本，跨度至少 0.5 秒。UAV-01 的 Z 相对地面误差 ≤ 0.30 m，到本台中心的三维误差 ≤ 0.40 m。
+- 同时核对 Runtime 落地上锁及标定有效到结案，两架停泊机在同一 run 持续满足台位约束。
 
 **如果拿不到这个文件，本层不能判通过 —— 只能记"未完成"。**
 

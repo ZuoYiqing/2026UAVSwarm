@@ -61,6 +61,47 @@ def test_readonly_calibration_records_capture_window_separate_from_publication(m
     assert sent["valid_for_ms"] == 59000
 
 
+def test_fixed_sampler_reports_per_node_quality_without_hiding_context_reset(monkeypatch):
+    vehicles = [
+        {"node_id": node, "gazebo_model_name": node, "spawn_ned": {"x_m": 0, "y_m": 0, "z_m": 0}}
+        for node in ("UAV-01", "UAV-02", "UAV-03")
+    ]
+    manifest = {"vehicles": vehicles, "world_name": "test", "scene_id": "test"}
+    context = {"run_id": "run-1", "origin": {"ref_timestamp": 1}, "process_identity": {"pid": 12}}
+    reset = False
+    captured = False
+
+    def capture(*_):
+        nonlocal captured
+        captured = True
+        return []
+
+    def origin(vehicle, *, include_sample=False):
+        current = context if not (reset and captured and vehicle["node_id"] == "UAV-03") else {
+            **context, "origin": {"ref_timestamp": 2}
+        }
+        if include_sample:
+            return {"context": current, "sample": {"time_boot_ms": 1}}
+        return current
+
+    bad_pairs = _pairs()
+    bad_pairs[-1]["scene_position"]["x_m"] += 4
+    monkeypatch.setattr(cal, "capture_poses", capture)
+    monkeypatch.setattr(cal, "read_origin_context", origin)
+    monkeypatch.setattr(cal, "pair_samples", lambda *args, **_: bad_pairs if args[2] == "UAV-02" else _pairs())
+
+    failures = {}
+    results = cal.capture_readonly_calibrations(manifest, interpolate=True, node_failures=failures)
+    assert [row["node_id"] for row in results] == ["UAV-01", "UAV-03"]
+    assert failures == {"UAV-02": "calibration_residual_exceeded"}
+    with pytest.raises(ValueError, match="calibration_residual_exceeded"):
+        cal.capture_readonly_calibrations(manifest)
+
+    reset, captured = True, False
+    with pytest.raises(ValueError, match="calibration_origin_or_process_reset"):
+        cal.capture_readonly_calibrations(manifest, interpolate=True, node_failures={})
+
+
 @pytest.mark.parametrize("key", ["run_id", "origin", "process_identity"])
 def test_calibration_rejects_restart_or_origin_reset(key):
     result = _calibration()

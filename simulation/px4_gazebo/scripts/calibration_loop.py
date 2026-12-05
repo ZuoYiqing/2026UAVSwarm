@@ -239,6 +239,7 @@ def refresh_once(
     therefore re-read **between** capture and publish, and a changed world
     discards the round instead of posting it.
     """
+    node_failures: dict[str, str] = {}
     try:
         manifest = load_manifest(config)
         if preserved is None:
@@ -247,7 +248,9 @@ def refresh_once(
             if state_path is None or expected_run is None or not should_continue(state_path, expected_run):
                 return False, "run changed before fixed translation capture"
             ground = from_managed_world(manifest, json.loads(state_path.read_bytes()))
-            calibrations = capture_readonly_calibrations(manifest, duration_s=duration_s, interpolate=True)
+            calibrations = capture_readonly_calibrations(
+                manifest, duration_s=duration_s, interpolate=True, node_failures=node_failures,
+            )
             if not should_continue(state_path, expected_run):
                 return False, "run changed during capture; discarded before publish"
             if from_managed_world(manifest, json.loads(state_path.read_bytes())) != ground:
@@ -270,7 +273,12 @@ def refresh_once(
     #
     # 任一不符立即停止，并**把这一轮判为失败** —— 部分发布不是成功。
     published: list[dict[str, Any]] = []
-    unverified: list[str] = []
+    unverified = [f"{node}: {reason}" for node, reason in node_failures.items()]
+    if preserved is not None:
+        for node in node_failures:
+            if node in preserved and not preserved[node][1]:
+                del preserved[node]
+    verified_publications = []
     for index, row in enumerate(calibrations, start=1):
         if expected_run is not None:
             row_run = (row.get("context") or {}).get("run_id")
@@ -308,6 +316,8 @@ def refresh_once(
             published.append(response)
             if preserved is not None and response.get("http_status") == 200:
                 preserved[row["node_id"]] = row, True
+                if published_at := response.get("published_source_timestamp"):
+                    verified_publications.append(f"{row['node_id']}@{published_at}")
         except Exception as exc:  # noqa: BLE001 - reported, not swallowed
             return False, (
                 f"publish failed at {index}/{len(calibrations)}: "
@@ -315,11 +325,12 @@ def refresh_once(
             )
 
     accepted = sum(1 for row in published if row.get("http_status") == 200)
-    if unverified:
-        return False, f"published {accepted}/{len(calibrations)}; " + ", ".join(unverified)
-    if accepted != len(published):
-        return False, f"published {accepted}/{len(published)}"
-    return True, f"published {accepted}/{len(published)}"
+    expected_count = len(calibrations) + len(node_failures)
+    details = [f"published {accepted}/{expected_count}"]
+    if verified_publications:
+        details.append("accepted " + ", ".join(verified_publications))
+    details.extend(unverified)
+    return accepted == expected_count, "; ".join(details)
 
 
 def _sleep_watching(seconds: float, state_path: Path, run_id: str) -> bool:

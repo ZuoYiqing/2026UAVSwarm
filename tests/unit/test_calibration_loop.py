@@ -243,3 +243,36 @@ def test_fixed_translation_needs_two_agreeing_windows_before_first_publish(monke
     assert sent == [0.12]
     assert refresh()[0] is False
     assert sent == [0.12]
+
+
+def test_fixed_translation_quality_failure_does_not_starve_valid_peers(monkeypatch, tmp_path):
+    state = tmp_path / "state.json"
+    state.write_text('{"run_id": "active-run"}', encoding="utf-8")
+    monkeypatch.setattr(calibration_loop, "load_manifest", lambda _path: {})
+    monkeypatch.setattr(calibration_loop, "from_managed_world", lambda *_: {"world_sha256": "test"})
+    rows = [{"node_id": node, "context": {"run_id": "active-run"}} for node in ("UAV-02", "UAV-03")]
+
+    def capture(*_, node_failures, **kwargs):
+        assert kwargs["interpolate"] is True
+        node_failures["UAV-01"] = "calibration_insufficient_samples"
+        return rows
+
+    sent = []
+
+    def publish(_base, row, **_kwargs):
+        sent.append(row["node_id"])
+        return {"http_status": 200, "published_source_timestamp": "2026-12-05T14:00:00Z"}
+
+    monkeypatch.setattr(calibration_loop, "capture_readonly_calibrations", capture)
+    monkeypatch.setattr(calibration_loop, "preserve_validated_translation", lambda row, *_, **__: row)
+    monkeypatch.setattr(calibration_loop, "publish", publish)
+    preserved = {"UAV-01": ({}, False), **{row["node_id"]: ({}, True) for row in rows}}
+    ok, detail = calibration_loop.refresh_once(
+        tmp_path / "manifest.json", "http://127.0.0.1:8765/api", 3,
+        state_path=state, expected_run="active-run", preserved=preserved,
+    )
+    assert not ok and detail.startswith("published 2/3")
+    assert "UAV-01: calibration_insufficient_samples" in detail
+    assert "UAV-03@2026-12-05T14:00:00Z" in detail
+    assert sent == ["UAV-02", "UAV-03"]
+    assert "UAV-01" not in preserved
