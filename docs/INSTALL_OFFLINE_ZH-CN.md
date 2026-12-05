@@ -405,28 +405,239 @@ OPTIONS http://127.0.0.1:18767/api/planner/plan-mission
 # 第 7 章：路线 B（真飞仿真）—— 可选，且目前有阻塞
 
 **⚠️ 建议先跳过这一章。** 路线 A 能跑通就已经能演示了。
+**本章需要 Linux（通常用 WSL2 + Ubuntu），Windows 原生跑不了 PX4。**
 
-如果你确实要跑真飞仿真（PX4 + Gazebo），额外需要：
+## 7.0 先说结论：本版本只有前 4 步能过
+
+```
+✅ UAV-01-01-takeoff        高度 9.74 m
+✅ UAV-01-02-goto
+✅ UAV-01-03-hold_position
+✅ UAV-01-04-goto           返台到位 0.208 m
+❌ UAV-01-05-land           landing_entry_position_drift（误差 0.302 m > 门槛 0.30）
+```
+
+**两个已知阻塞：**
+1. **降落入口判据差 2~9 毫米** —— 返台后位置 0.302~0.309 米 vs 门槛 0.30 米
+2. **标定续期几乎失败** —— 门槛 0.040 米，实测误差 0.043~0.170 米
+
+**跑不通是正常的，不是你没装对。**
+
+## 7.1 额外需要装什么
 
 | 项 | 说明 |
 |---|---|
-| WSL2 + Ubuntu | Windows 上跑 PX4 需要 |
-| PX4-Autopilot | 已编译版本，`/home/<用户>/PX4-Autopilot` |
+| WSL2 + Ubuntu 22.04 | Windows 上跑 PX4 用 |
+| PX4-Autopilot | 已编译，通常在 `~/PX4-Autopilot` |
 | Gazebo | 通常随 PX4 一起装 |
 | pymavlink | `pip install pymavlink` |
-| 仓库依赖 | 根目录 `requirements.txt` 里的包 |
-| NVIDIA 驱动 + WSL GPU | 否则仿真只有 0.1 倍速 |
+| 仓库依赖 | `pip install -r requirements.txt` |
+| NVIDIA 驱动 + WSL GPU 直通 | 否则仿真只有 0.1 倍速，起不来 |
 
-**⚠️ 目前有两个已知阻塞，跑不通是正常的：**
+## 7.2 启动顺序（严格按 1→7）
 
-1. **降落入口判据差 2~9 毫米** —— 飞机返台后位置误差 0.30~0.31 米，门槛 0.30 米，稳定被拒
-2. **标定续期几乎失败** —— 门槛 0.040 米，实测误差 0.043~0.170 米
+**所有命令都在 WSL 里、仓库根目录执行。**
 
-**所以本版本的真飞仿真只能跑到「5 步里的前 4 步」。**
+```bash
+# 环境变量（每个新终端都要设）
+export REPO=/mnt/d/2026UAVSwarm      # 换成你的实际路径
+export MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA   # 关键！不加 RTF 只有 0.1
+cd "$REPO"
+```
 
-**详细步骤见仓库里的：**
-- `docs/simulation/PX4_GAZEBO_3UAV_RUNBOOK_ZH-CN.md`
-- `docs/simulation/SITL_THREE_STATIONS_APPROVAL_ZH-CN.md`
+### 第 1 步：起三机仿真
+
+```bash
+UAV_SIM_NO_AUTOCALIB=1 bash simulation/px4_gazebo/scripts/start_three_uav.sh \
+  --headless --config simulation/px4_gazebo/config/three_uav_mono_cam_sitl.json
+```
+
+**期望：** 命令跑完后，三个端口都绑上：
+
+```bash
+for p in 14540 14541 14542; do
+  ss -uln | grep -q "127.0.0.1:$p" && echo "$p OK" || echo "$p 未绑定"
+done
+```
+
+**三个都 OK 才能继续。** 任何一个未绑定 → 检查 RTF（见 7.6）。
+
+### 第 2 步：拿 run_id
+
+```bash
+RUN=$(python3 -c 'from simulation.px4_gazebo.harness import read_state; print(read_state()["run_id"])')
+echo "run_id = $RUN"
+```
+
+### 第 3 步：导出 v2 批准文件
+
+```bash
+python3 -B simulation/px4_gazebo/scripts/verify_sitl_safety_approval.py \
+  --revision 2 --output /tmp/approval-v2.json
+
+python3 -B simulation/px4_gazebo/scripts/verify_sitl_safety_approval.py \
+  --revision 2 --verify-file /tmp/approval-v2.json
+```
+
+**期望第二行命令输出 SHA-256：**
+```
+27aaa547cf487d174af9d71cd2faa3143e1b7f4060b050bb557b9cf54c9ac9eb
+```
+
+### 第 4 步：起算法服务（18766）
+
+```bash
+cd algorithm_lab/mission_llm_poc
+PYTHONPATH=src python3 -B -m uavswarm_llm_lab.sitl_three_stations_http \
+  --scene "$REPO/scenarios/simple_recon_v0_1/scene.json" \
+  --world "$REPO/scenarios/simple_recon_v0_1/worlds/simple_recon_v0_1.sdf" \
+  --safety-file /tmp/approval-v2.json --port 18766
+```
+
+**验证：** `ss -tlnp | grep 18766` 应有监听。
+
+### 第 5 步：起 Runtime（8765，单机试验模式）
+
+```bash
+cd "$REPO"
+PYTHONPATH="$REPO/src" UAV_RUNTIME_TELEMETRY_ENABLED=1 \
+python3 -B -m uav_runtime.http.server \
+  --run-id "$RUN" \
+  --sitl-planner-url http://127.0.0.1:18766/api/algorithm/sitl-preview \
+  --sitl-safety-file /tmp/approval-v2.json \
+  --sitl-single-vehicle-trial UAV-01
+```
+
+**`--sitl-single-vehicle-trial UAV-01` 是单机试验模式，只让 UAV-01 飞。**
+**不加这个参数就是三机模式（本版本会失败）。**
+
+**验证：** `curl -s http://127.0.0.1:8765/api/health` 应返回 JSON。
+
+### 第 6 步：起标定循环
+
+```bash
+PYTHONPATH="$REPO/simulation/px4_gazebo" \
+python3 simulation/px4_gazebo/scripts/calibration_loop.py \
+  --preserve-translation --duration 3 --interval 10
+```
+
+**⚠️ 已知问题：这个循环在本版本几乎发布不成功（21 轮 0 次三机全成功）。**
+**但架次开始时如果标定恰好有效，能跑到第 5 步。**
+
+**⚠️ 坑：** 不要用 `nohup ... &` 在脚本里起它 —— 脚本退出时会把它杀掉。
+要么单独开一个终端跑，要么用 Python 的 `subprocess.Popen(..., start_new_session=True)` 托管。
+
+### 第 7 步：等标定可用
+
+```bash
+for node in UAV-01 UAV-02 UAV-03; do
+  curl -s "http://127.0.0.1:8765/api/preflight?node_id=$node" | \
+    python3 -c "import json,sys; d=json.load(sys.stdin); gc=d.get('ground_context') or {}; \
+      print('$node', 'calib_ok' if gc.get('calibration_version') and gc.get('ground_reference') else 'not ready')"
+done
+```
+
+**三个都 `calib_ok` 才能进下一步。**
+
+## 7.3 跑单机试验
+
+```bash
+# 预览
+curl -X POST -H "Content-Type: application/json" \
+  -d '{"objective":"三机分区飞抵，悬停后返回并降落。"}' \
+  http://127.0.0.1:8765/api/plans/preview -o /tmp/preview.json
+
+# 检查
+python3 -m json.tool /tmp/preview.json | head -40
+```
+
+**期望：**
+```
+result = "ready"
+execution_authorized = False
+plan.single_vehicle_trial_node_id = "UAV-01"
+steps = 5 条，全部 node_id = "UAV-01"
+```
+
+**然后人工确认执行：**
+
+```bash
+PREVIEW_ID=$(python3 -c "import json; print(json.load(open('/tmp/preview.json'))['preview_id'])")
+
+curl -X POST -H "Content-Type: application/json" \
+  -d "{\"preview_id\":\"$PREVIEW_ID\",\"operator_id\":\"operator\",\"decision\":\"approve\"}" \
+  http://127.0.0.1:8765/api/plans/execute -o /tmp/execution.json
+
+python3 -m json.tool /tmp/execution.json | head -60
+```
+
+**期望（本版本）：**
+```
+result = "failed"
+failure_reason = "landing_entry_position_drift"
+aborted_at_step = "UAV-01-05-land"
+step_outcomes 前 4 条 result = "pass"，第 5 条 result = None
+```
+
+**这就是本版本的预期结果 —— 前 4 步过，第 5 步失败。**
+
+## 7.4 收尾（必须做）
+
+```bash
+# 确认飞机都上锁
+curl -s http://127.0.0.1:8765/api/telemetry/latest | python3 -c "
+import json,sys
+d=json.load(sys.stdin)
+for n in d['nodes']:
+    lp=n.get('local_position') or {}
+    print(n['node_id'], 'armed=', n.get('armed'), 'alt=', lp.get('altitude_m'))
+"
+```
+
+**如果有 `armed=true` 且高度 > 1 米，按测试大纲第 3 章的安全流程处理。**
+
+```bash
+# 停仿真
+bash simulation/px4_gazebo/scripts/stop_three_uav.sh
+```
+
+## 7.5 WSL 显卡直通（不加这步 RTF 只有 0.1）
+
+```bash
+export MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA
+```
+
+**验证 RTF：**
+
+```bash
+python3 - <<'PY'
+import sys
+sys.path.insert(0, "simulation/px4_gazebo")
+sys.path.insert(0, "simulation")
+from px4_gazebo import gazebo_evidence as ge
+r = ge.probe_clock("simple_recon_v0_1", timeout_s=20.0, duration_s=2.0)
+print("RTF =", (r.get("evidence") or {}).get("real_time_factor"))
+PY
+```
+
+**期望：** RTF > 0.5。**如果只有 0.1，说明没用 NVIDIA 适配器。**
+
+## 7.6 RTF 太低会导致什么
+
+```
+RTF < 0.55  →  起飞可能超时（判据要求 25 秒真实时间内爬到 10±0.3 米）
+RTF 0.6~0.9 →  正常
+```
+
+**表现为 `takeoff_completion_timeout`，飞机只到 9.4 米左右。**
+
+**这是已知问题（观察超时 25000 ms 没考虑 RTF）。**
+
+## 7.7 详细文档
+
+- `docs/simulation/PX4_GAZEBO_3UAV_RUNBOOK_ZH-CN.md` —— 三机运行手册
+- `docs/simulation/SITL_THREE_STATIONS_APPROVAL_ZH-CN.md` —— 批准文件与单机试验
+- `docs/TEST_OUTLINE_ZH-CN.md` —— 测试大纲
 
 ---
 
@@ -585,4 +796,87 @@ lsof -i :5178
 终端3: python -m http.server 5178 --directory frontend/swarm-console
 终端4: python -m http.server 5179 --directory frontend/swarm-console/simulation-3d/dist
 浏览器: http://localhost:5178/
+```
+
+---
+
+# 附录 D：离线打包清单（给搬运的人）
+
+**如果要拷到不能上网的电脑，按这张表准备。**
+
+## D.1 必须带
+
+| # | 资产 | 大小 | 在哪 |
+|---|---|---|---|
+| 1 | 整个仓库 | 约 130 MB（含 `.git`） | `git clone` 或直接拷目录 |
+| 2 | 模型 `Qwen3.5-4B-Q4_K_M.gguf` | 2.55 GB | 你下载后放的 `model/` |
+| 3 | `llama-server` 全套 | 约 1.1 GB | 你下载后解的 `engine/` |
+
+**⚠️ 关于三维构建产物：**
+
+```
+frontend/swarm-console/simulation-3d/dist/     422 个文件，18.7 MB
+```
+
+**这个目录已经在 Git 仓库里了**（2026-12-05 起，提交 `ba3f924` 之后）。
+所以 `git clone` 下来的仓库自带它，**不需要另外拷，也不需要装 Node 重新构建**。
+
+**但如果你用的是 2026-12-05 之前的旧代码，`dist` 是被 `.gitignore` 忽略的，clone 下来是空的。**
+那时候的症状是：三维页面显示「当前三维构建未提供兼容的轻量仿真入口」。
+**解决办法只有两个：装上 Node.js 跑 `npm run build`；或者从有构建的机器上把 `dist` 拷过来。**
+
+**验证有没有带对：**
+
+```bash
+ls frontend/swarm-console/simulation-3d/dist/index.html
+```
+
+文件在 = 带了；不存在 = 没带。
+
+## D.2 不用带
+
+| 项 | 为什么 |
+|---|---|
+| `frontend/swarm-console/node_modules/` | 主控台是纯静态，不需要 |
+| `frontend/swarm-console/simulation-3d/node_modules/` | dist 已构建，不需要 |
+| `.git` 目录 | 只是历史，不带也能跑（但带了方便以后更新） |
+| 其他两个模型（0.8B / MiniCPM5-1B） | 只是对比实验用，演示不需要 |
+| PX4 / Gazebo | 路线 A 不需要 |
+
+## D.3 拷完之后的工作目录长什么样
+
+```
+2026UAVSwarm/
+├── model/
+│   └── Qwen3.5-4B-Q4_K_M.gguf      ← 你放的
+├── engine/
+│   ├── llama-server.exe             ← 你解压的
+│   ├── *.dll
+│   └── ...
+├── docs/
+│   ├── INSTALL_OFFLINE_ZH-CN.md     ← 本文档
+│   ├── TEST_OUTLINE_ZH-CN.md        ← 测试大纲
+│   └── ACCEPTANCE_PLAN_ZH-CN.md     ← 验收方案
+├── src/                             ← Runtime 代码
+├── frontend/
+│   └── swarm-console/
+│       ├── app.js
+│       └── simulation-3d/
+│           └── dist/                ← Git 里自带的，不用管
+└── ...
+```
+
+## D.4 搬运后第一件事
+
+```bash
+# 1. 确认 dist 在（三维能不能起就看这个）
+ls frontend/swarm-console/simulation-3d/dist/index.html
+
+# 2. 确认模型在
+ls model/*.gguf
+
+# 3. 确认引擎能跑
+./engine/llama-server --version
+
+# 4. 然后回到第 5 章开始启动
 ```

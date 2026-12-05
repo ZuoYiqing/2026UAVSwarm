@@ -533,6 +533,65 @@ published 0/3  × 7
 
 ---
 
+# 第 7 章：陷阱速查表
+
+**遇到现象，先查这张表，不要从头排查。**
+
+## 7.1 安装/启动类
+
+| 症状 | 原因 | 解决 |
+|---|---|---|
+| 三维显示「当前三维构建未提供兼容的轻量仿真入口」 | 5179 服务的目录不对，或 dist 是旧的 | 确认 `--directory .../dist` |
+| 三维打开后一片空白、`cesium: false` | 5179 指向源码目录而不是 `dist` | 改指 `dist` |
+| 播放条卡在 `00:00` 不动 | 无头浏览器或缺 GPU 加速 | 用正常 Chrome 窗口；查 `chrome://gpu` |
+| `qinglan_catalog_unreadable` | Windows 上跑了 Python 但传了 WSL 路径 | 传 Windows 路径（`D:\...`） |
+| `llama-server` 启动即退出 | 显存不够 | `--gpu-layers 20` 或 `--gpu-layers 0` |
+| `llama-server` 报找不到 dll | cudart 运行库没解压到同一目录 | 重新解压两个 zip 到同一处 |
+| 模型健康但 `intent_source` 一直 `rules` | 别名不匹配或超时 | 检查 `--alias qwen3.5-4b-q4-lab` 一致 |
+| 端口被占用 | 上次没停干净 | `netstat -ano \| findstr :5178`（Windows） |
+
+## 7.2 业务/语义类
+
+| 症状 | 原因 | 解决 |
+|---|---|---|
+| `INVALID_OBJECTIVE` | 地标名写错 | 用目录里的准确名（**注意「测控塔」不是「检测控塔」**） |
+| `TARGET_NOT_IN_CATALOG` | 用了简称 | 用全称（「东北视觉标记」不是「东北」） |
+| `TARGET_REFERENCE_ONLY` + 追问 | 拿参照物当目标 | 正常，青岚河不能当目标 |
+| `UNRESOLVED_RESTRICTION` + 追问 | 表述里有无法解析的约束 | 正常，会被规则门禁拦住 |
+| 页面没跳转到三维 | 回包不是 `ready` | 看回包的 `result` 和 `failure_reason` |
+
+## 7.3 SITL 类
+
+| 症状 | 原因 | 解决 |
+|---|---|---|
+| RTF ≈ 0.1 | Gazebo 用了 Intel 核显 | `export MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA` |
+| 14540/14541/14542 未绑定 | RTF 太低，或相机版 manifest 没配对 | 查 RTF；确认 `--config three_uav_mono_cam_sitl.json` |
+| `takeoff_completion_timeout` | RTF < 0.55，25 秒观察窗口不够 | 已知问题；提高 RTF |
+| `ground_reference_changed_or_stale` | 标定过期 | 已知问题 |
+| `ground_reference_unavailable` | 标定没发布成功 | 已知问题（21 轮 0 次成功） |
+| `landing_entry_position_drift` | LAND 入口误差 > 0.30 | 已知问题 |
+| 标定循环启动后立刻死 | `nohup ... &` 被脚本退出杀掉 | 用 `subprocess.Popen(start_new_session=True)` 或独立终端 |
+| `sitl_reviewed_preview_required` | SITL 模式下不能单独发动作 | 设计如此，必须走 preview → approve → execute |
+| `managed_run_or_world_changed` | 观察脚本启动条件不符 | 已知问题 |
+
+## 7.4 测试判定类
+
+| 症状 | 判断 |
+|---|---|
+| 8 句任务理解只对 4 句 | **正常**，本版本基线就是 4/8 |
+| 单机真飞第 5 步失败 | **正常**，已知阻塞 |
+| 三机真飞全失败 | **正常**，单机未过时必失败，不要去测 |
+| `execution_authorized` 是 `false` | **正常**，设计如此 |
+| 出现 execute / actions 请求 | **异常，立即停止并报告** |
+| 无人机无故起飞 | **异常，立即停止并用安全流程降落** |
+
+## 7.5 一句话原则
+
+**凡是"数据看起来在合理范围内、但动作/判据失败了"的，先查是不是已知问题。**
+**凡是"出现了不该出现的东西"（execute 请求、无故起飞、越权成功）的，立即停止并报告。**
+
+---
+
 # 附录：一句话快速验证
 
 **只想确认"装好了没有"？跑这三条：**
