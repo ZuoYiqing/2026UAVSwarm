@@ -42,6 +42,20 @@ _SIMULATION_CALIBRATION_SOURCES = {
     "gazebo_pose_and_px4_local_position", "gazebo_pose_and_px4_uorb_vehicle_local_position",
 }
 
+# 坐标标定证据的 TTL 上限（毫秒）。
+#
+# 2026-12-06 从 60000 提高到 300000。原因：
+#   * LAND 前守卫要求剩余标定 ≥ LAND_MINIMUM_CALIBRATION_MS（56000 ms），
+#     旧上限 60000 只剩 4 秒余量，一次慢轮次就会把架次判成
+#     ground_reference_unavailable。
+#   * 标定的安全边界不靠这个 TTL，而靠 local_origin_id（PX4 原点 + reset
+#     counter + 进程身份 + Gazebo model_id 的哈希）：身份一变立即失效。
+#     TTL 只兜住"标定本身很旧"这一种情况。
+#   * 两个世界在各自生命周期内不变，静止测得的平移量不会漂移，
+#     因此对齐一次就长期成立；续期只需定期再确认。
+# 这不是"放宽到任意值" —— 发布端必须在此上限内声明自己的 valid_for_ms。
+_MAX_CALIBRATION_TTL_MS = 300000
+
 
 @dataclass(frozen=True)
 class _CalibrationValidity:
@@ -759,7 +773,7 @@ class RuntimeStateStore:
             "contract_version": "1.0",
             "status": "calibrated" if usable else "unavailable",
             "axis_alignment": axis_alignment,
-            "valid_for_ms": max(100, min(int(evidence["valid_for_ms"]), 60000)),
+            "valid_for_ms": max(100, min(int(evidence["valid_for_ms"]), _MAX_CALIBRATION_TTL_MS)),
             "received_monotonic": self._monotonic(),
         })
         session = self.vehicle_registry.get_vehicle(node_id).session if self.vehicle_registry is not None else None

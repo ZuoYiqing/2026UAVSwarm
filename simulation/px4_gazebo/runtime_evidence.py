@@ -19,8 +19,9 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise ValueError("runtime_evidence_redirect_refused")
 
 
-def prepare_publication(evidence: dict[str, Any], *, now: float | None = None) -> dict[str, Any]:
-    valid, reason, age_ms = freshness(evidence, now=now)
+def prepare_publication(evidence: dict[str, Any], *, now: float | None = None,
+                        max_ttl_ms: float = 60000) -> dict[str, Any]:
+    valid, reason, age_ms = freshness(evidence, now=now, max_ttl_ms=max_ttl_ms)
     if not valid:
         raise ValueError(reason)
     result = copy.deepcopy(evidence)
@@ -66,7 +67,12 @@ def publish(api_base: str, evidence: dict[str, Any], *, kind: str = "simulation"
     routes = {"simulation": "/simulation/evidence", "calibration": "/coordinates/calibration"}
     if kind not in routes:
         raise ValueError("unsupported_evidence_kind")
-    payload = prepare_publication(evidence)
+    # 标定证据的 TTL 上限与健康证据不同：标定的安全边界由 local_origin_id
+    # 保证（身份一变立即失效），TTL 只兜住"标定本身很旧"这一种情况；
+    # 而 Runtime 的 LAND 前守卫要求剩余标定预算充足（见 LAND_MINIMUM_CALIBRATION_MS）。
+    # 2026-12-06 起标定 300 s、健康证据仍保持 60 s 上限。
+    max_ttl_ms = 300000 if kind == "calibration" else 60000
+    payload = prepare_publication(evidence, max_ttl_ms=max_ttl_ms)
     request = urllib.request.Request(api_base + routes[kind],
         data=json.dumps(payload, allow_nan=False).encode(),
         headers={"Content-Type": "application/json"}, method="POST")

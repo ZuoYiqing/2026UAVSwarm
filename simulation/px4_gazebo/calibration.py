@@ -171,21 +171,26 @@ def build_calibration(vehicle: dict[str, Any], manifest: dict[str, Any], pairs: 
         "origin_continuity": "verified", "axis_alignment": "ned_aligned",
         "scene_origin": {"kind": "gazebo_world_ned", "north_m": 0.0, "east_m": 0.0, "down_m": 0.0},
         "altitude_reference": "scene_origin_z_down", "source_timestamp": sampled_at,
-        # 有效期 60 秒。
+        # 有效期 300 秒（5 分钟）。
         #
         # 原值是 5000ms（5 秒），实际发布时还要扣掉采样耗时，只剩约 4.8 秒 ——
         # 意味着想持续在三维视图里看到载具就必须跑循环发布，否则每 5 秒断一次。
         # 对操作者是不可用的体验。
         #
-        # 取 60 秒的依据：
-        #   * Runtime 侧 state_store.py 把 valid_for_ms 钳制在 [100, 60000]，
-        #     60000 是它接受的上限，本值正好取满；
+        # 2026-12-06 从 60 秒提高到 300 秒。原因：
+        #   * Runtime 的 LAND 前守卫要求标定剩余 ≥ LAND_MINIMUM_CALIBRATION_MS
+        #     （= 3*command_timeout + observe_timeout + 1000 = 56000 ms）。
+        #     旧 TTL 60 s 对这条要求只剩 4 秒余量，一次慢轮次就会把整个架次
+        #     判成 ground_reference_unavailable —— 实测已多次复现。
         #   * 标定的有效性并不靠这个 TTL 保证，而是靠 local_origin_id ——
         #     它由 PX4 原点字段 + reset counter + 完整进程身份 + Gazebo model_id
-        #     哈希而成（见上方 origin_id）。身份一变标定立即失效，
-        #     与 TTL 无关。TTL 只兜住"标定本身很旧"这种情况。
-        #   * 静止测量得到的平移量不会随时间漂移，60 秒内仍然成立。
-        "valid_for_ms": 60000,
+        #     哈希而成（见上方 origin_id）。身份一变标定立即失效，与 TTL 无关。
+        #     TTL 只兜住"标定本身很旧"这种情况。
+        #   * 静止测量得到的平移量不会随时间漂移；两个世界（Gazebo 与 PX4）
+        #     在其生命周期内不变，对齐一次即可长期成立。
+        #   * 续期不再是安全关键路径；它退化为"定期再确认一次"。
+        #     对应的循环间隔见 scripts/calibration_loop.py 的 DEFAULT_INTERVAL_S。
+        "valid_for_ms": 300000,
         "translation_scene_ned_m": dict(zip(("north", "east", "down"), translation)),
         "evidence_source": "gazebo_pose_and_px4_local_position", "context": identity,
         "evidence": {"sample_count": len(pairs), "span_s": pairs[-1]["sim_time_s"] - pairs[0]["sim_time_s"],

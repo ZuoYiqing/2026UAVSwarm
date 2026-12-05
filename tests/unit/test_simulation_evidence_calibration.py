@@ -56,9 +56,11 @@ def test_readonly_calibration_records_capture_window_separate_from_publication(m
     assert result["evidence"]["capture_window"] == {
         "started_at": "2026-12-04T00:00:00Z", "finished_at": "2026-12-04T00:00:03Z",
     }
-    sent = prepare_publication(result, now=datetime(2026, 12, 4, 0, 0, 5, tzinfo=timezone.utc).timestamp())
+    # 标定走 publish(kind="calibration")，上限为 300 s（健康证据仍是 60 s）。
+    sent = prepare_publication(result, now=datetime(2026, 12, 4, 0, 0, 5, tzinfo=timezone.utc).timestamp(),
+                               max_ttl_ms=300000)
     assert sent["evidence"]["capture_window"] == result["evidence"]["capture_window"]
-    assert sent["valid_for_ms"] == 59000
+    assert sent["valid_for_ms"] == 299000
 
 
 def test_fixed_sampler_reports_per_node_quality_without_hiding_context_reset(monkeypatch):
@@ -183,7 +185,8 @@ def test_fixed_translation_only_renews_after_new_pairs_reconfirm_the_anchor(monk
     assert renewed["translation_scene_ned_m"] == anchor["translation_scene_ned_m"]
     assert renewed["calibration_version"] != anchor["calibration_version"]
     assert renewed["source_timestamp"] == observed["source_timestamp"]
-    assert renewed["valid_for_ms"] == anchor["valid_for_ms"] == 60000
+    # 续期沿用锚点声明的 TTL（2026-12-06 起发布端为 300 s）。
+    assert renewed["valid_for_ms"] == anchor["valid_for_ms"] == 300000
     assert renewed["evidence"]["maximum_residual_m"] == pytest.approx(.015)
     assert renewed["evidence"]["fixed_translation"]["fitted_translation_scene_ned_m"]["north"] == pytest.approx(1.215)
     assert renewed["evidence"]["fixed_translation"]["anchor_calibration_version"] == anchor["calibration_version"]

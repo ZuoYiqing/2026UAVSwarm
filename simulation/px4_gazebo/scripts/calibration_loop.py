@@ -6,10 +6,10 @@ Why this exists
 The 3D view refuses to draw a vehicle until it holds *fresh* public coordinate
 evidence: it must know how Gazebo's world coordinates and each PX4 instance's
 local origin relate.  That mapping is measured, not computed, and the published
-evidence carries a TTL (currently 60 s).  Before this script the operator had to
-remember to run ``sample_calibration.py`` again every minute; forgetting it made
-the aircraft disappear mid-demonstration, which looks like a software fault but
-is the documented safety behaviour.
+evidence carries a TTL (300 s since 2026-12-06; it was 60 s before).  Before this
+script the operator had to remember to run ``sample_calibration.py`` again every
+minute; forgetting it made the aircraft disappear mid-demonstration, which looks
+like a software fault but is the documented safety behaviour.
 
 What it does **not** do
 -----------------------
@@ -68,13 +68,16 @@ WORKER_LOCK_PATH = RUNTIME_ROOT / "calibration_loop.lock"
 
 #: Default pause between rounds, in seconds.
 #:
-#: Budget: the published evidence lives for 60 s, and one round costs
-#: ``--duration`` (10 s) of capture plus this pause.  At 45 s the cycle was
-#: 55 s and the measured peak age reached 50.4 s — only 9 s of margin, which a
-#: slow round or a briefly unreachable Runtime would eat.  At 35 s the cycle is
-#: 45 s and the margin is about 15 s.  Runtime clamps ``valid_for_ms`` to
-#: 60000 (``state_store.py``), so the TTL cannot simply be raised.
-DEFAULT_INTERVAL_S = 35.0
+#: 2026-12-06: TTL 从 60 s 提高到 300 s 之后，续期不再是安全关键路径。
+#: 标定的安全边界由 ``local_origin_id`` 保证（PX4 原点 + reset counter +
+#: 进程身份 + Gazebo model_id 的哈希），身份一变立即失效；TTL 只兜住
+#: "标定本身很旧"这一种情况。两个世界在各自生命周期内不变，静止测得的
+#: 平移量不会漂移，因此对齐一次即可长期成立，续期只是定期再确认。
+#:
+#: 旧值 35 s 是为 60 s TTL 设计的（一轮约 13 s 采集，峰值年龄要压在 60 s 内）。
+#: 现在 300 s TTL 下，120 s 间隔对应的峰值年龄约 133 s，仍有 167 s 余量，
+#: 同时把循环对 Gazebo 的采样占用降到原来的约 1/4，减少对 RTF 的影响。
+DEFAULT_INTERVAL_S = 120.0
 
 #: How many consecutive "the PX4 processes are gone" rounds to tolerate before
 #: giving up.  A *stale* ``harness_state.json`` (left behind by a crash or a

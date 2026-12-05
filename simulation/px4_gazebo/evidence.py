@@ -18,13 +18,23 @@ def timestamp_seconds(value: Any) -> float:
     return parsed.timestamp()
 
 
-def freshness(payload: dict[str, Any], *, now: float | None = None) -> tuple[bool, str, float | None]:
-    """Check the producer's timestamp, not the time a saved file was read."""
+def freshness(payload: dict[str, Any], *, now: float | None = None,
+              max_ttl_ms: float = 60000) -> tuple[bool, str, float | None]:
+    """Check the producer's timestamp, not the time a saved file was read.
+
+    ``max_ttl_ms`` bounds what a producer may claim. It defaults to 60000 so the
+    short-lived health/telemetry evidence keeps its tight upper bound; coordinate
+    calibration passes a larger value because its validity rests on
+    ``local_origin_id`` (PX4 origin + reset counter + process identity + Gazebo
+    model_id) rather than on the TTL, and because Runtime's LAND guard requires a
+    large remaining budget.
+    """
     try:
         if payload.get("contract_version") != "1.0":
             return False, "unsupported_evidence_version", None
         ttl = payload["valid_for_ms"]
-        if isinstance(ttl, bool) or not isinstance(ttl, (float, int)) or not math.isfinite(ttl) or not 100 <= ttl <= 60000:
+        if (isinstance(ttl, bool) or not isinstance(ttl, (float, int))
+                or not math.isfinite(ttl) or not 100 <= ttl <= max_ttl_ms):
             raise ValueError("invalid_evidence_ttl")
         age = ((datetime.now(timezone.utc).timestamp() if now is None else now)
                - timestamp_seconds(payload["source_timestamp"])) * 1000
