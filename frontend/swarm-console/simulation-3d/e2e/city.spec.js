@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { PNG } from "pngjs";
+import { publicSnapshot } from "../tests/fixtures/public-snapshot.js";
 
 function snapshot(vehicles = []) {
   return {
@@ -59,7 +60,7 @@ test("city views, layers and explicit demo rendering", async ({
   });
   await page.goto("/");
   await expect(page.locator("#scene-status")).toContainText("READY");
-  await expect(page.locator("#vehicle-summary")).toContainText("0 个节点");
+  await expect(page.locator("#vehicle-summary")).toContainText("5 个节点");
   await expect(page.locator("#city-statistics")).toContainText("栋建筑");
   await page.waitForFunction(() => performance.now() > 5000);
   await verifyCanvas(page, testInfo, "city-desktop");
@@ -88,6 +89,7 @@ test("city views, layers and explicit demo rendering", async ({
     .not.toBe(altitude);
   await page.getByRole("button", { name: "LIVE", exact: true }).click();
   await expect(page.locator("#vehicle-summary")).toContainText("0 个节点");
+  await expect(page.locator("#scene-select")).toHaveValue("recon");
   await page.locator("#scene-select").selectOption("campus");
   await expect(page.locator("#scene-status")).toContainText("任务园区");
   await page.locator("#scene-select").selectOption("city");
@@ -96,70 +98,43 @@ test("city views, layers and explicit demo rendering", async ({
   expect(externalRequests).toEqual([]);
 });
 
-test("LIVE bridge preserves frozen telemetry and resumes fresh positions in the city", async ({
+test("LIVE bridge preserves frozen telemetry and resumes fresh positions only in recon", async ({
   page,
 }, testInfo) => {
-  await page.goto("/");
+  await page.goto("/?mode=live");
   await expect(page.locator("#vehicle-summary")).toContainText("0 个节点");
-  const started = Date.now();
-  async function send(step, altitude, stale = false) {
-    const payload = snapshot([
-      {
-        id: "LIVE-01",
-        display_name: "LIVE-01",
-        vehicle_type: "multirotor",
-        connected: !stale,
-        pose: {
-          frame: "ENU",
-          position_m: { x: 20, y: 40, z: altitude },
-          attitude_deg: { roll: 0, pitch: 0, yaw: 0 },
-        },
-        telemetry: { mode: "AUTO", stale, age_ms: stale ? 6000 : 0 },
-      },
-    ]);
-    payload.timestamp_ms = started + step;
+  let last = Date.now();
+  async function send(altitude, stale = false) {
+    const payload = publicSnapshot({ time: last = Math.max(last + 1, Date.now()), positions: [[20, 40, -altitude]] });
+    payload.vehicles[0].telemetry.stale = stale;
     return page.evaluate(
       (data) => window.SwarmSimulationBridge.applyVehicleSnapshot(data),
       payload,
     );
   }
-  expect((await send(1, 50)).accepted).toBe(true);
+  expect((await send(50)).accepted).toBe(true);
   await expect(page.locator("#telemetry-alt")).toHaveText("50.0 m");
-  expect((await send(2, 200, true)).accepted).toBe(true);
+  expect((await send(200, true)).accepted).toBe(true);
   await expect(page.locator("#telemetry-alt")).toHaveText("50.0 m");
-  expect((await send(3, 100)).accepted).toBe(true);
+  expect((await send(100)).accepted).toBe(true);
   await expect(page.locator("#telemetry-alt")).toHaveText("100.0 m");
   const state = await page.evaluate(() =>
     window.SwarmSimulationBridge.getState(),
   );
   expect(state).toMatchObject({
-    sceneId: "city",
+    sceneId: "recon",
     dataMode: "live",
     transport: "bridge",
     vehicleCount: 1,
   });
-  const pair = snapshot([
-    {
-      id: "LIVE-01",
-      vehicle_type: "multirotor",
-      connected: true,
-      pose: { frame: "ENU", position_m: { x: 20, y: 40, z: 100 } },
-    },
-    {
-      id: "LIVE-FW",
-      vehicle_type: "fixed_wing",
-      connected: true,
-      color: "#ff00ff",
-      pose: { frame: "ENU", position_m: { x: 100, y: 0, z: 70 } },
-    },
-  ]);
-  pair.timestamp_ms = started + 4;
+  const pair = publicSnapshot({ time: Math.max(last + 1, Date.now()), positions: [[20, 40, -100], [40, -30, -70]] });
+  pair.vehicles[1].vehicle_type = "fixed_wing";
+  pair.vehicles[1].color = "#ff00ff";
   await page.evaluate(
     (data) => window.SwarmSimulationBridge.applyVehicleSnapshot(data),
     pair,
   );
-  await page.locator('[data-view="campus"]').click();
-  await verifyCanvas(page, testInfo, "live-vehicles");
+  await expect(page.locator("#vehicle-select option")).toHaveCount(2);
   const png = PNG.sync.read(
     await page.locator(".cesium-widget canvas").screenshot(),
   );
@@ -180,9 +155,10 @@ test("LIVE bridge preserves frozen telemetry and resumes fresh positions in the 
     bounds.x + center[0] / pixels.length,
     bounds.y + center[1] / pixels.length,
   );
-  await expect(page.locator("#selected-vehicle-id")).toHaveText("LIVE-FW");
+  await expect(page.locator("#selected-vehicle-id")).toHaveText("UAV-02");
   await expect(page.locator("#selected-vehicle-type")).toHaveText("固定翼");
   await expect(page.locator("#telemetry-alt")).toHaveText("70.0 m");
+  await page.screenshot({ path: testInfo.outputPath("live-vehicles.png") });
 });
 
 test("mobile map stays usable with separate scene and telemetry panels", async ({

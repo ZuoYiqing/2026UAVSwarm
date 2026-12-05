@@ -34,7 +34,7 @@ try {
     return route.fulfill({ path: file });
   });
 
-  await page.goto(origin, { waitUntil: "domcontentloaded" });
+  await page.goto(origin + "/?mode=live", { waitUntil: "domcontentloaded" });
   await page.waitForFunction(() => window.SwarmSimulationBridge?.getState().sceneId === "recon");
   const canvas = page.locator("#cesium-container canvas").first();
   let visible;

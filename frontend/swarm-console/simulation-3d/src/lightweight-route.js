@@ -1,20 +1,22 @@
-import catalog from "../../../../scenarios/simple_recon_v0_1/entity_catalog.json" with { type: "json" };
+import catalog from "./catalogs/qinglan-city-entities-v1.json" with { type: "json" };
 
 const sources = new Set(["local_model", "rules", "explicit"]);
 const records = new Map(catalog.catalog.map(row => [row.entity_id, row]));
-const speedMps = 8;
-const cruiseHeightM = 12;
+const targetsInCity = new Set(catalog.preview_only_entity_ids);
+const cruiseHeightM = 65;
+export const LIGHTWEIGHT_VEHICLE_ID = "MR-01";
 
 function pointFor(id) {
   const row = Object.hasOwn(catalog.geometry_by_entity_id, id) ? catalog.geometry_by_entity_id[id] : null;
-  const point = row?.geometry.center ?? row?.geometry.base_center ?? row?.geometry.position;
+  const geometry = row?.geometry;
+  const point = geometry?.center ?? geometry?.base_center ?? geometry?.position;
   if (!point || ![point.north_m, point.east_m, point.down_m].every(Number.isFinite)) return null;
   return { eastM: point.east_m, northM: point.north_m, upM: -point.down_m };
 }
 
 function visualTarget(id) {
   const record = records.get(id);
-  if (!record?.label || id === catalog.demo_slot_ids.reference_only_candidate) return null;
+  if (!record?.label || !targetsInCity.has(id)) return null;
   const position = pointFor(id);
   return position && { id, label: record.label, position, exclusiveGroup: record.exclusive_group };
 }
@@ -33,7 +35,7 @@ export function lightweightRoute(payload) {
   if (targets.some(target => !target)) return null;
   const groups = targets.map(target => target.exclusiveGroup).filter(Boolean);
   if (new Set(groups).size !== groups.length) return null;
-  const origin = pointFor("landing-pad-UAV-01");
+  const origin = pointFor("qinglan-campus-runway");
   const altitude = origin.upM + cruiseHeightM;
   const cruiseOrigin = { ...origin, upM: altitude };
   const legs = [];
@@ -41,7 +43,8 @@ export function lightweightRoute(payload) {
   let durationMs = 0;
   function add(phase, end, waypointId = null, fixedMs = null) {
     const distance = Math.hypot(end.eastM - last.eastM, end.northM - last.northM);
-    const endMs = durationMs + (fixedMs ?? Math.max(900, distance * 1000 / speedMps));
+    // Bound the presentation time across scales; this is not a flight speed constraint.
+    const endMs = durationMs + (fixedMs ?? Math.max(1500, Math.min(8500, distance * 36)));
     legs.push({ phase, start: last, end, waypointId, startMs: durationMs, endMs });
     last = end;
     durationMs = endMs;
@@ -71,5 +74,26 @@ export function lightweightPose(route, elapsedMs) {
     waypointId: leg.waypointId,
     position,
     progress: timeMs / route.durationMs,
+    groundSpeedMps: 6000 * t * (1 - t) * Math.hypot(leg.end.eastM - leg.start.eastM, leg.end.northM - leg.start.northM) / (leg.endMs - leg.startMs),
+    yawDeg: Math.atan2(leg.end.eastM - leg.start.eastM, leg.end.northM - leg.start.northM) * 180 / Math.PI,
+  };
+}
+
+export function applyLightweightPose(background, pose, timestampMs) {
+  const { eastM, northM, upM } = pose.position;
+  return {
+    ...background,
+    timestamp_ms: timestampMs,
+    source: { id: "city-lightweight", kind: "demo", label: "轻量仿真 · 示意回放" },
+    vehicles: background.vehicles.map(vehicle => ({
+      ...vehicle,
+      agent: undefined,
+      telemetry: { ...vehicle.telemetry, mode: "示意待命", armed: false, ground_speed_mps: 0 },
+      ...(vehicle.id === LIGHTWEIGHT_VEHICLE_ID ? {
+        pose: { frame: "ENU", position_m: { x: eastM, y: northM, z: upM },
+          attitude_deg: { roll: 0, pitch: 0, yaw: pose.yawDeg } },
+        telemetry: { ...vehicle.telemetry, mode: "示意回放", armed: false, ground_speed_mps: pose.groundSpeedMps },
+      } : {}),
+    })),
   };
 }

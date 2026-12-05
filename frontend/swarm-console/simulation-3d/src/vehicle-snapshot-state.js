@@ -21,6 +21,16 @@ function hasFreshPose(vehicle) {
   return vehicle.connected && !vehicle.telemetry.stale && vehicle.positionUsable !== false;
 }
 
+export function hasUsableLiveSnapshot(rawSnapshot, scene, nowMs, staleAfterMs = DEFAULT_STALE_AFTER_MS) {
+  if (rawSnapshot?.full_state !== true || rawSnapshot.scene_id !== scene.scene_id) return false;
+  const snapshot = normalizeVehicleSnapshot(rawSnapshot);
+  if (!["simulation", "physical", "hybrid"].includes(snapshot.source.kind)
+    || snapshot.timestampMs < nowMs - staleAfterMs || snapshot.timestampMs > nowMs + 5000) return false;
+  return snapshot.vehicles.some(vehicle =>
+    hasFreshPose(projectPublicVehicle(vehicle, snapshot, scene, nowMs, staleAfterMs)),
+  );
+}
+
 function preserveTrustedPose(vehicle, previousVehicle) {
   if (!previousVehicle || hasFreshPose(vehicle)) {
     return vehicle;

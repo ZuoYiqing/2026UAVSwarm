@@ -147,14 +147,13 @@ function orientationAt(position, vehicle) {
 }
 
 export class VehicleLayer {
-  constructor(viewer, positionToWorld, { trackTrail = true } = {}) {
+  constructor(viewer, positionToWorld) {
     this.viewer = viewer;
     this.positionToWorld = positionToWorld;
     this.records = new Map();
     this.entityToVehicle = new Map();
     this.selectedVehicleId = "";
-    this.trackTrail = trackTrail;
-    this.routesVisible = trackTrail;
+    this.routesVisible = true;
     this.labelsVisible = true;
     this.visible = true;
     this.dataStale = false;
@@ -196,10 +195,10 @@ export class VehicleLayer {
 
     if (!record) {
       // A last-known marker is not a live trail sample.
-      const trailPositions = this.trackTrail && freshPose && worldPosition ? [worldPosition.clone()] : [];
+      const trailPositions = freshPose && worldPosition ? [worldPosition.clone()] : [];
       const routeEntity = this.viewer.entities.add({
         id: `vehicle-route:${vehicle.id}`,
-        properties: { semantic: this.trackTrail ? "telemetry_trail" : "trail_disabled", vehicle_id: vehicle.id },
+        properties: { semantic: vehicle.source?.kind === "demo" ? "demo_trail" : "telemetry_trail", vehicle_id: vehicle.id },
         show: this.visible && this.routesVisible,
         polyline: {
           positions: trailPositions,
@@ -267,7 +266,7 @@ export class VehicleLayer {
         record.entity.billboard.rotation = -CesiumMath.toRadians(
           vehicle.attitude.yawDeg,
         );
-        if (this.trackTrail && freshPose && (
+        if (freshPose && (
           !record.trailPositions.length || (timestampMs - record.lastTrailTimestampMs >= 450 &&
           Cartesian3.distance(
             record.trailPositions[record.trailPositions.length - 1],
@@ -342,6 +341,14 @@ export class VehicleLayer {
     this.routesVisible = visible;
     for (const record of this.records.values()) {
       record.routeEntity.show = this.visible && visible;
+    }
+  }
+
+  clearTrails() {
+    for (const record of this.records.values()) {
+      record.trailPositions.length = 0;
+      record.lastTrailTimestampMs = null;
+      record.routeEntity.polyline.positions = [];
     }
   }
 

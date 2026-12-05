@@ -32,8 +32,8 @@ export function telemetryEvidence(scene, snapshot, connection, vehicleLayer) {
           map_version: vehicle.spatial.map_version ?? null,
           sample_timestamp: vehicle.spatial.sample_timestamp ?? null,
         } : null,
-        telemetry_trail_points: record.trailPositions.length,
-        telemetry_trail_draw_enabled: record.routeEntity.show && record.trailPositions.length > 1,
+        telemetry_trail_points: connection.mode === "live" ? record.trailPositions.length : 0,
+        telemetry_trail_draw_enabled: connection.mode === "live" && record.routeEntity.show && record.trailPositions.length > 1,
       };
     }),
   };

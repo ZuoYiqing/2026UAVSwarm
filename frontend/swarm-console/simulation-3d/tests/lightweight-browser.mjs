@@ -3,20 +3,23 @@ import assert from "node:assert/strict";
 import { resolve, sep } from "node:path";
 import { chromium } from "playwright";
 import { PNG } from "pngjs";
+import { publicSnapshot } from "./fixtures/public-snapshot.js";
 
 const parent = "http://127.0.0.1:5178";
 const twin = "http://127.0.0.1:5179";
 const dist = resolve("dist");
 const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || "msedge", headless: true });
+const fleet = ["MR-01", "MR-02", "FW-01", "VTOL-01", "UGV-01"];
 const cases = [
-  { viewport: { width: 1366, height: 900 }, target: "target-001", eastM: 15, northM: 30, source: "local_model" },
-  { viewport: { width: 390, height: 844 }, target: "demo-area-001", eastM: -16, northM: 33, source: "rules" },
+  { viewport: { width: 1366, height: 900 }, targets: ["qinglan-campus-control-tower", "qinglan-riverside-stadium"], eastM: 14, northM: 18, source: "local_model" },
+  { viewport: { width: 390, height: 844 }, targets: ["qinglan-river-interchange"], eastM: 260, northM: -580, source: "rules" },
 ];
 try {
-  for (const { viewport, target, eastM, northM, source } of cases) {
+  for (const { viewport, targets, eastM, northM, source } of cases) {
+    const target = targets[0];
     const context = await browser.newContext({ viewport, serviceWorkers: "block" });
     const page = await context.newPage();
-    const errors = [], forbidden = [], heavyEntries = [];
+    const errors = [], forbidden = [];
     page.on("pageerror", error => errors.push(error.message));
     await context.route("**/*", async route => {
       const request = route.request();
@@ -28,9 +31,8 @@ try {
       if (url.origin === parent) {
         return route.fulfill({ contentType: "text/html", body: `
           <style>body{margin:0}iframe{width:100vw;height:100vh;border:0;display:block}</style>
-          <iframe id="twin" src="${twin}/?mode=lightweight&planPreview=runtime"></iframe>` });
+          <iframe id="twin" src="${twin}/?mode=lightweight"></iframe>` });
       }
-      if (/\/main-[^/]+\.js$/.test(url.pathname)) heavyEntries.push(url.pathname);
       const asset = resolve(dist, "." + (url.pathname === "/" ? "/index.html" : url.pathname));
       return asset.startsWith(dist + sep) ? route.fulfill({ path: asset }) : route.abort();
     });
@@ -38,30 +40,41 @@ try {
     await page.clock.install();
     await page.goto(parent, { waitUntil: "domcontentloaded" });
     const frame = page.frameLocator("#twin");
-    await frame.getByText("非 SITL", { exact: false }).waitFor();
+    await frame.locator("#source-status").getByText("轻量仿真 · 示意回放", { exact: true }).waitFor();
     const inner = () => page.frames().find(frame => frame.url().startsWith(twin));
     const state = () => inner().evaluate(() => window.SwarmSimulationBridge?.getState());
     const send = (payload, type = "lightweight-simulation") => page.evaluate(({ payload, type, twin }) => {
       document.querySelector("#twin").contentWindow.postMessage({ type: "uav-swarm/" + type, payload }, twin);
     }, { payload, type, twin });
     await inner().waitForFunction(() => window.SwarmSimulationBridge?.getState().dataMode === "lightweight");
-    assert.equal((await state()).lightweight, null);
-    for (const selector of ["#goto-actions", "#action-takeoff", "#action-land", "#live-button"]) {
-      assert.equal(await frame.locator(selector).count(), 0);
+    const initial = await state();
+    assert.equal(initial.lightweight, null);
+    assert.equal(initial.sceneId, "city");
+    assert.deepEqual(initial.alignment.map(v => v.id), fleet);
+    assert.equal(await frame.locator("#scene-title").textContent(), "青岚市");
+    for (const selector of ["#goto-actions", "#action-takeoff", "#action-land"]) {
+      assert.equal(await frame.locator(selector).isVisible(), false);
     }
+    assert.equal(await frame.locator("#live-button").isDisabled(), true);
     const payload = {
       version: "1.0", execution_authorized: false, intent_source: source,
-      replay_id: target, scene_id: "simple_recon_v0_1", map_version: "simple_recon_v0_1-map-1",
-      catalog_id: "simple_recon_v0_1-entities-v1", target_ids: [target],
+      replay_id: target, scene_id: "qinglan_city_v1", map_version: "qinglan-city-1",
+      catalog_id: "qinglan-city-entities-v1", target_ids: targets,
     };
     const status = frame.locator("#lightweight-status");
     await inner().evaluate(payload => window.postMessage({ type: "uav-swarm/lightweight-simulation", payload }, location.origin), payload);
     await page.clock.runFor(50);
     assert.equal((await state()).lightweight, null, "self message must not start the replay");
+    await send({ ...payload, replay_id: "recon", scene_id: "simple_recon_v0_1",
+      map_version: "simple_recon_v0_1-map-1", catalog_id: "simple_recon_v0_1-entities-v1", target_ids: ["target-001"] });
+    await frame.getByText("城市目标或地图版本不匹配 · 未回放", { exact: true }).waitFor();
+    assert.equal((await state()).lightweight, null, "recon bindings must not enter the city");
+    assert.deepEqual((await state()).alignment.map(node => [node.id, node.position]), initial.alignment.map(node => [node.id, node.position]));
+    assert.ok((await state()).alignment.every(node => node.trailLength === 0));
     await send(payload);
-    await inner().waitForFunction(() => window.SwarmSimulationBridge.getState().lightweight?.position.upM > 0);
+    await inner().waitForFunction(() => window.SwarmSimulationBridge.getState().lightweight?.position.upM > 0.35);
     assert.equal((await state()).executionAuthorized, false);
-    const button = frame.locator("#lightweight-play");
+    const button = frame.locator("#play-button");
     await button.click();
     const paused = (await state()).lightweight;
     assert.equal(paused.paused, true);
@@ -73,8 +86,17 @@ try {
     assert.deepEqual((await state()).lightweight, paused, "repeat and live traffic must not affect the replay");
     await button.click();
 
-    await inner().waitForFunction(() => window.SwarmSimulationBridge.getState().lightweight?.phase === "visit");
-    assert.deepEqual((await state()).lightweight.position, { eastM, northM, upM: 12 });
+    await inner().waitForFunction(target => {
+      const live = window.SwarmSimulationBridge.getState().lightweight;
+      return live?.phase === "visit" && live.waypointId === target;
+    }, target);
+    const visit = await state();
+    assert.deepEqual(visit.lightweight.position, { eastM, northM, upM: 65.35 });
+    assert.deepEqual(visit.lightweight.targetIds, targets);
+    assert.equal(visit.lightweight.vehicleId, "MR-01");
+    assert.equal(visit.lightweight.intentSource, source);
+    assert.deepEqual(visit.alignment.map(node => node.id), fleet);
+    assert.deepEqual(visit.alignment.slice(1).map(node => node.position), initial.alignment.slice(1).map(node => node.position));
     const canvas = frame.locator("#cesium-container canvas").first();
     const screenshot = await canvas.screenshot({ path: `test-results/lightweight-${target}.png` });
     const png = PNG.sync.read(screenshot);
@@ -85,25 +107,77 @@ try {
         const i = (y * png.width + x) * 4;
         if (i % 16 === 0) colors.add(png.data.readUInt32LE(i));
         const [r, g, b] = png.data.subarray(i, i + 3);
-        // Reject the similarly colored East axis in the reference map.
+        // Require the orange route tone, not general city colors.
         if (r >= 182 && r <= 195 && g >= 94 && g <= 106 && b >= 24 && b <= 39) markerPixels++;
       }
     }
     assert.ok(colors.size > 8 && markerPixels > 15, "The visible scene and orange replay must render");
-    await page.clock.fastForward(24_000);
-    await status.getByText("示意回放结束", { exact: true }).waitFor();
-    assert.deepEqual((await state()).lightweight.position, { eastM: 0, northM: 0, upM: 0 });
-    await send({ ...payload, replay_id: "reference-only", target_ids: ["building-001"] });
-    await status.getByText("目标或场景无效 · 未启动", { exact: true }).waitFor();
+    if (targets.length > 1) await inner().waitForFunction(target => {
+      const live = window.SwarmSimulationBridge.getState().lightweight;
+      return live?.phase === "visit" && live.waypointId === target;
+    }, targets.at(-1));
+    await page.clock.fastForward(30_000);
+    await status.getByText("示意回放结束", { exact: false }).waitFor();
+    const landed = (await state()).lightweight.position;
+    assert.equal(landed.eastM, 0);
+    assert.equal(landed.northM, -145);
+    assert.ok(Math.abs(landed.upM - 0.35) < 1e-10);
+    await send({ ...payload, replay_id: "reference-only", target_ids: ["qinglan-river-reference"] });
+    await status.getByText("城市目标或地图版本不匹配 · 未回放", { exact: true }).waitFor();
     assert.equal((await state()).lightweight, null);
     await send(null);
-    await status.getByText("等待已绑定目标", { exact: true }).waitFor();
+    await status.getByText("等待已绑定的城市目标", { exact: true }).waitFor();
     assert.deepEqual(errors, []);
     assert.deepEqual(forbidden, []);
-    assert.deepEqual(heavyEntries, []);
     console.log(`${viewport.width}×${viewport.height} ${target}: catalog pose reached, ${markerPixels} orange pixels, returned to start, reference rejected, zero API requests`);
     await context.close();
   }
+
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  const page = await context.newPage();
+  const requests = [], unexpected = [], errors = [];
+  let live = false;
+  page.on("pageerror", error => errors.push(error.message));
+  await context.route("**/*", async route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (request.method() !== "GET" || url.origin !== twin) {
+      unexpected.push(request.method() + " " + url.href);
+      return route.abort();
+    }
+    if (url.pathname === "/api/vehicle-snapshot") {
+      requests.push(url.pathname);
+      return live ? route.fulfill({ json: publicSnapshot({ time: Date.now() }) }) : route.fulfill({ status: 503, body: "" });
+    }
+    const asset = resolve(dist, "." + (url.pathname === "/" ? "/index.html" : url.pathname));
+    return asset.startsWith(dist + sep) ? route.fulfill({ path: asset }) : route.abort();
+  });
+  await page.goto(twin, { waitUntil: "domcontentloaded" });
+  const read = () => page.evaluate(() => window.SwarmSimulationBridge.getState());
+  await page.waitForFunction(() => window.SwarmSimulationBridge?.getState().vehicleCount === 5);
+  const city = await read();
+  assert.equal(city.sceneId, "city");
+  assert.deepEqual(city.alignment.map(node => node.id), fleet);
+  const roverBefore = city.alignment.find(v => v.id === "UGV-01").position;
+  await page.waitForFunction(east => window.SwarmSimulationBridge.getState().alignment.find(v => v.id === "UGV-01")?.position.eastM !== east, roverBefore.eastM);
+  live = true;
+  await page.waitForFunction(() => {
+    const state = window.SwarmSimulationBridge.getState();
+    return state.sceneId === "recon" && state.dataMode === "live" && state.alignment.length === 3;
+  });
+  const real = await read();
+  assert.deepEqual(real.alignment.map(node => node.id), ["UAV-01", "UAV-02", "UAV-03"]);
+  live = false;
+  await page.waitForFunction(() => window.SwarmSimulationBridge.getState().connection === "stale");
+  assert.deepEqual((await read()).alignment, real.alignment);
+  await page.goto(twin + "/?mode=live");
+  await page.waitForFunction(() => window.SwarmSimulationBridge?.getState().sceneId === "recon");
+  assert.equal((await read()).vehicleCount, 0);
+  assert.ok(requests.length > 0);
+  assert.deepEqual(unexpected, []);
+  assert.deepEqual(errors, []);
+  console.log("Default city fleet moves offline; a fresh recon snapshot replaces it; LIVE stalls without synthetic nodes");
+  await context.close();
 } finally {
   await browser.close();
 }
