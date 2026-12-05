@@ -1,4 +1,4 @@
-# 安装部署手册（小白版）
+﻿# 安装部署手册（小白版）
 
 > 目标读者：**完全没有接触过这个项目的人，或者一个智能体**。
 > 读完并按步骤做，就能在一台新电脑上把系统跑起来。
@@ -581,7 +581,88 @@ step_outcomes 前 4 条 result = "pass"，第 5 条 result = None
 
 **这就是本版本的预期结果 —— 前 4 步过，第 5 步失败。**
 
-## 7.4 收尾（必须做）
+## 7.4 独立 Gazebo 位姿观察（**必须做，否则无法判定"通过"**）
+
+**为什么必须做：**
+
+Runtime 的回执只能证明"Runtime 认为自己成功了"，不能证明"飞机真的落在台内"。
+**判定落台成功必须有同一 run 的独立 Gazebo 位姿。**
+
+### 7.4.1 启动观察器
+
+```bash
+cd "$REPO"
+
+# ⚠️ 关键：--runtime-root 要指到 px4_gazebo 这一层，不是 .runtime
+RUNTIME_ROOT="$(readlink -f "$REPO/.runtime")/px4_gazebo"
+
+# 确认这个目录下真的有 harness_state.json
+ls "$RUNTIME_ROOT/harness_state.json"
+
+PYTHONPATH="$REPO" \
+python3 -B simulation/px4_gazebo/scripts/observe_sitl_gazebo_poses.py \
+  --repo "$REPO" \
+  --runtime-root "$RUNTIME_ROOT" \
+  --run-id "$RUN" \
+  --approval-revision 2 \
+  --output /tmp/gazebo-poses.jsonl \
+  --duration 600
+```
+
+**⚠️ 最常见的错误：**
+
+```bash
+# ❌ 错：.runtime 少一层，会报 managed_run_or_world_changed
+--runtime-root "$(readlink -f .runtime)"
+
+# ✅ 对：要往下走一层 px4_gazebo
+--runtime-root "$(readlink -f .runtime)/px4_gazebo"
+```
+
+**`harness_state.json` 的实际位置：**
+
+```
+<repo>/.runtime/px4_gazebo/harness_state.json
+                  ^^^^^^^^^^ 这一层
+```
+
+**验证启动成功：**
+
+```bash
+sleep 5
+wc -l /tmp/gazebo-poses.jsonl     # 应该开始有行
+```
+
+**如果报 `managed_run_or_world_changed`：** 先检查 `--runtime-root` 这一层对不对（见上）。
+
+### 7.4.2 观察器要一直开着
+
+**在跑单机试验之前启动，覆盖整个架次 + 最后停泊。**
+`--duration 600` 表示采 600 秒，够一次完整架次。
+
+### 7.4.3 用位姿文件判定落台
+
+```bash
+python3 - <<'PY'
+import json
+rows = [json.loads(l) for l in open('/tmp/gazebo-poses.jsonl') if l.strip()]
+print(f"样本 {len(rows)} 条")
+# 看最后的落点
+last = rows[-1]
+print(json.dumps(last, ensure_ascii=False, indent=2)[:800])
+PY
+```
+
+**判定：**
+- 落地后 z 接近地面高度
+- 水平位置距台心 ≤ 0.40 m（三维误差）
+- 有接地后的连续样本
+
+**如果拿不到这个文件，本层不能判通过 —— 只能记"未完成"。**
+
+---
+
+## 7.5 收尾（必须做）
 
 ```bash
 # 确认飞机都上锁
@@ -601,7 +682,7 @@ for n in d['nodes']:
 bash simulation/px4_gazebo/scripts/stop_three_uav.sh
 ```
 
-## 7.5 WSL 显卡直通（不加这步 RTF 只有 0.1）
+## 7.6 WSL 显卡直通（不加这步 RTF 只有 0.1）
 
 ```bash
 export MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA
@@ -622,7 +703,7 @@ PY
 
 **期望：** RTF > 0.5。**如果只有 0.1，说明没用 NVIDIA 适配器。**
 
-## 7.6 RTF 太低会导致什么
+## 7.7 RTF 太低会导致什么
 
 ```
 RTF < 0.55  →  起飞可能超时（判据要求 25 秒真实时间内爬到 10±0.3 米）
@@ -633,7 +714,7 @@ RTF 0.6~0.9 →  正常
 
 **这是已知问题（观察超时 25000 ms 没考虑 RTF）。**
 
-## 7.7 详细文档
+## 7.8 详细文档
 
 - `docs/simulation/PX4_GAZEBO_3UAV_RUNBOOK_ZH-CN.md` —— 三机运行手册
 - `docs/simulation/SITL_THREE_STATIONS_APPROVAL_ZH-CN.md` —— 批准文件与单机试验

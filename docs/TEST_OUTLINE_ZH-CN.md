@@ -181,6 +181,21 @@ curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:5179/
 - 对比右侧 "SELECTED VEHICLE" 面板里 MR-01 的纬度/经度
 - 经纬度变了 = 在动
 
+**⚠️ 关于"播放不动"的已知争议（2026-12-05）：**
+
+```
+我这边测到：--headless=new --disable-gpu 时播放条卡 00:00
+三维复核：  无头 Chrome 画布非空，MR-01 位置有变化，播到 00:06 / 00:07
+```
+
+**结论未唯一归因。** 如果遇到播放不动：
+1. 先换正常 Chrome 窗口重试
+2. 确认 5179 从 `dist` 启动
+3. 确认等待时间够（页面加载 + 3D 初始化约 5 秒）
+4. 记录当时的浏览器模式（无头/可见、GPU 开关）再报告
+
+**不要只凭一次"卡 00:00"就断定安装失败。**
+
 ### A6. 不越权验证（**最重要**）
 
 **步骤：**
@@ -408,6 +423,24 @@ curl -X POST -H "Content-Type: application/json" \
 | **5** | 不支持简称 | 「东北」被拒 | `TARGET_NOT_IN_CATALOG` | 测试必须用全称 |
 | **6** | `observe_sitl_gazebo_poses.py` 起不来 | `managed_run_or_world_changed` | — | 缺少独立 Gazebo 位姿证据 |
 
+**⚠️ 缺陷 2 需要拆成两个独立原因（2026-12-05 Runtime 复核）：**
+
+```
+ground_reference_unavailable  → 回执点名 UAV-03，是 UAV-03 标定过期（88 s > 60 s）
+                              不是 UAV-01 返不到位
+landing_entry_position_drift  → UAV-01 位置复核超限（0.3020 / 0.3091）
+```
+
+**⚠️ 缺陷 6 的根因已定位（不是脚本 bug，是参数传错）：**
+
+```bash
+# ❌ 错：少了 px4_gazebo 这一层
+--runtime-root "$(readlink -f .runtime)"
+
+# ✅ 对
+--runtime-root "$(readlink -f .runtime)/px4_gazebo"
+```
+
 ## 缺陷 1 的细节
 
 ```
@@ -543,7 +576,7 @@ published 0/3  × 7
 |---|---|---|
 | 三维显示「当前三维构建未提供兼容的轻量仿真入口」 | 5179 服务的目录不对，或 dist 是旧的 | 确认 `--directory .../dist` |
 | 三维打开后一片空白、`cesium: false` | 5179 指向源码目录而不是 `dist` | 改指 `dist` |
-| 播放条卡在 `00:00` 不动 | 无头浏览器或缺 GPU 加速 | 用正常 Chrome 窗口；查 `chrome://gpu` |
+| 播放条卡在 `00:00` 不动 | **原因未唯一归因** | 换正常 Chrome 窗口再试；查 `chrome://gpu`；确认 5179 从 `dist` 启动 |
 | `qinglan_catalog_unreadable` | Windows 上跑了 Python 但传了 WSL 路径 | 传 Windows 路径（`D:\...`） |
 | `llama-server` 启动即退出 | 显存不够 | `--gpu-layers 20` 或 `--gpu-layers 0` |
 | `llama-server` 报找不到 dll | cudart 运行库没解压到同一目录 | 重新解压两个 zip 到同一处 |

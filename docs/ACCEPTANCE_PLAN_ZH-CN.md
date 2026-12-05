@@ -1,4 +1,4 @@
-﻿# 三机 SITL 验收测试大纲 v2.1
+# 三机 SITL 验收测试大纲 v2.1
 
 > 版本：v2.1（2026-12-05 更新，基于 v2.0 重写稿）
 > 代码基线：main `8f10fbf`（含四个负责人本轮全部交付）
@@ -143,7 +143,7 @@ export MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA
 返台 GOTO 的 `params` 实测带 `arrival_tolerance_m=0.3`、`hold_s=2.0`、`max_horizontal_mps=0.15`、`max_vertical_mps=0.1`；
 `landing_entry_max_horizontal_error_m=0.3`、`landing_completion_max_3d_error_m=0.4`。
 
-### 2.4 🔴 L4 当前仍跑不了 —— 三个阻塞（2026-12-05 更新）
+### 2.4 🔴 L4 当前仍跑不了 —— 四个阻塞（B1 已解决，B2/B4 未解决）
 
 | # | 阻塞 | 实测数据 | 归属 | 状态 |
 |---|---|---|---|---|
@@ -194,13 +194,48 @@ published 0/3  × 7
 实测误差：0.043 ~ 0.170 m      门槛 0.040 m
 ```
 
-**机制：** 架次开始时标定有效（来自启动时发布一次，TTL 60 秒）。单机架次 45~47 秒 + 准备开销，
-到 LAND 时刚好过期，而循环补不上 → `ground_reference_unavailable`。
+**⚠️ 2026-12-05 Runtime 复核后，B2 应拆成两个独立原因：**
+
+| 现象 | 原因 | 数据 |
+|---|---|---|
+| `ground_reference_unavailable` | **是 UAV-03 的标定过期，不是 UAV-01 返不到位** | UAV-03 最后发布 17:26:02，返台样本 17:27:30，隔 **88 s** > 60 s 有效期 |
+| `landing_entry_position_drift` | UAV-01 位置复核超限 | 0.3091 / 0.3020 vs 门槛 0.30 |
+
+**关键：`ground_reference_unavailable` 的回执点名的是 UAV-03。**
+**同一仿真 `fab26b1d` 里有两次执行，一次是 B2（UAV-03 过期），一次是 B4（UAV-01 位置超限）。**
+**不要混为一谈。**
+
+**另一个更早的证据（旧运行 `8b622e45`）：**
+```
+LAND 确实收到 ACK（不是被拦）
+但结案时最近的有效标定已 77.45 s > 59.97 s 有效期
+同一运行的独立 Gazebo 位姿：落点距台心 0.664 m > 0.40 m
+→ 即使落地上锁，仍不能记为落台成功
+```
 
 **B2 的一个已确认的限制：** 门槛不能放宽（见 2.3 的净距预算）。
 所以出路不是放宽门槛，而是重新审视「静态坐标变换」和「实时位置证据」是否应该用同一套过期判据。
 
-**结论：B2/B4 修好之前，L4 不要开始。**
+### 2.5 🔴 独立 Gazebo 证据缺失 —— 不补上就无法判定"通过"
+
+**仿真复核的结论：**
+
+> 实际下降轨迹和落台误差仍缺同 run 的独立证据，不能据此判定单机通过。
+
+**原因：** `observe_sitl_gazebo_poses.py` 启动报 `managed_run_or_world_changed`。
+
+**已定位到根因（仿真确认）：**
+```
+留档命令把 .runtime 的解析结果当 --runtime-root
+但 harness_state.json 实际在下一层 px4_gazebo
+→ --runtime-root 应传 <repo>/.runtime/px4_gazebo
+```
+
+**影响：**
+没有独立 Gazebo 位姿，只能证明 Runtime「认为自己成功」，
+不能证明飞机真的落在台内。**所以即使 B2/B4 修好，也必须补一次带独立观察的单机试验才算通过。**
+
+**结论：B2/B4 修好 + 独立 Gazebo 证据补齐，L4 才能开始。**
 
 ---
 
