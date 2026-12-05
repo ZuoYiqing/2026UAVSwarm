@@ -15,11 +15,16 @@ from uav_runtime.agent.executor import RealActionExecutor, StepOutcome
 from uav_runtime.http import routes, server
 from uav_runtime.http.mission_progress import MissionProgress
 from uav_runtime.http.sitl_mission import SitlMission
-from uav_runtime.http.sitl_proposal import IDENTITY, NODE_IDS, SitlPlanBlocked, compile_proposal
+from uav_runtime.http.sitl_proposal import IDENTITY, LANDING_ENTRY_3D_FIELD, NODE_IDS, SitlPlanBlocked, compile_proposal
 
 
 def point(north, east, down):
     return {"north_m": north, "east_m": east, "down_m": down}
+
+
+def newer_source_timestamp(previous):
+    # Fast Windows test cases can observe two calls to now() in the same tick.
+    return max(datetime.now(timezone.utc), datetime.fromisoformat(previous) + timedelta(microseconds=10)).isoformat()
 
 
 def candidate(request):
@@ -176,7 +181,9 @@ def session(chain, monkeypatch, tmp_path):
                       sample_timestamp=datetime.now(timezone.utc).isoformat())
         backend.session.fake_position = {"x_m": sample["north"], "y_m": sample["east"], "z_down_m": sample["down"]}
         if "max_horizontal_mps" in kwargs:
-            assert kwargs["altitude_tolerance_m"] == 0.3 and kwargs["hold_s"] == 2.0
+            node = f"UAV-0{backend.session.config.target_system}"
+            approved = next(row for row in manifest["routes"] if row["node_id"] == node)["steps"][-2]["params"]
+            assert kwargs["altitude_tolerance_m"] == approved["arrival_tolerance_m"] and kwargs["hold_s"] == 2.0
             assert kwargs["max_horizontal_mps"] == 0.15 and kwargs["max_vertical_mps"] == 0.10
             sample["velocity_ned_mps"] = (0.0, 0.0, 0.0)
             out["completion_evidence"].update(settled=True, hold_s=2.0)
@@ -280,10 +287,13 @@ def test_same_candidate_preview_confirmation_and_three_verified_arrivals(session
     })[0] == 409
 
 
-def enable_single_vehicle_trial(session):
+def enable_single_vehicle_trial(session, *, round2=False):
     session.mission.single_vehicle_trial = "UAV-01"
     session.manifest["live_conditions"]["single_vehicle_trial_node_id"] = "UAV-01"
     session.manifest["routes"].sort(key=lambda route: route["node_id"])
+    if round2:
+        session.manifest["live_conditions"][LANDING_ENTRY_3D_FIELD] = 0.30
+        session.manifest["routes"][0]["steps"][-2]["params"]["arrival_tolerance_m"] = 0.15
     session.approval.write_text(json.dumps(session.manifest), encoding="utf-8")
     provider = session.mission.provider
 
@@ -317,6 +327,9 @@ def test_approved_single_vehicle_trial_only_dispatches_uav01(session):
     renewal = entry["landing_calibration"]
     assert renewal["remaining_ms"] >= renewal["required_remaining_ms"] == 56000
     assert renewal["capture_window"]["finished_at"] <= renewal["source_timestamp"] <= entry["sample_timestamp"]
+    assert run["step_outcomes"][-1]["evidence"]["sitl_calibration_at_takeoff"]["segment_id"] == (
+        landing["calibration_at_completion"]["segment_id"])
+    assert landing["calibration_at_completion"]["remaining_ms"] > 0
     for node in ("UAV-02", "UAV-03"):
         peer = session.registry.get_vehicle(node).session
         assert peer.calls == [] and peer.fake_airborne is False
@@ -332,6 +345,182 @@ def test_single_vehicle_trial_requires_approval_and_parked_peers(session):
     session.registry.get_vehicle("UAV-03").session.fake_position["x_m"] = 0.5
     _, run = execute(view)
     assert run["failure_reason"] == "launch_position_outside_approval" and not session.captures
+
+
+@pytest.mark.parametrize("horizontal,vertical,success", [(0.245, 0.0, True), (0.301, 0.0, False), (0.24, 0.2, False)])
+def test_round2_return_settling_and_post_restore_limits_are_independent(session, monkeypatch,
+                                                                      horizontal, vertical, success):
+    enable_single_vehicle_trial(session, round2=True)
+    _, view = preview()
+    assert view["plan"]["steps"][-2]["params"]["arrival_tolerance_m"] == 0.15
+    assert view["plan"]["steps"][1]["params"] == {"north_m": -2, "east_m": 0, "down_m": -3}
+    assert view["execution_authorized"] is False and not session.captures
+
+    def goto(backend, **kwargs):
+        result = session.goto_adapter(backend, **kwargs)
+        if "max_horizontal_mps" in kwargs:
+            # Drift after the tighter position/speed window and mode restore.
+            backend.session.fake_position["x_m"] = horizontal
+            backend.session.fake_position["z_down_m"] += vertical
+        return result
+
+    monkeypatch.setattr(routes.Px4SitlBackend, "execute_goto_action", goto)
+    _, run = execute(view)
+    if success:
+        assert run["result"] == "completed", run
+        entry = run["step_outcomes"][-1]["evidence"]["sitl_landing"]["entry"]
+        assert entry["horizontal_error_m"] == pytest.approx(horizontal)
+        assert entry["horizontal_limit_m"] == entry["return_3d_limit_m"] == 0.30
+    else:
+        assert run["failure_reason"] == "landing_entry_position_drift", run
+        assert session.registry.get_vehicle("UAV-01").session.calls == ["takeoff", "goto", "hold", "goto"]
+
+
+@pytest.mark.parametrize("limits_field,value", [
+    (LANDING_ENTRY_3D_FIELD, 0.31), (LANDING_ENTRY_3D_FIELD, 0.10), ("single_vehicle_trial_node_id", "UAV-02"),
+])
+def test_round2_entry_limit_cannot_expand_original_envelope_or_change_trial_node(session, limits_field, value):
+    enable_single_vehicle_trial(session, round2=True)
+    session.manifest["live_conditions"][limits_field] = value
+    session.approval.write_text(json.dumps(session.manifest), encoding="utf-8")
+    _, view = preview()
+    assert view["failure_reason"] in {"simulation_approval_invalid", "invalid_return_settling_parameters"}, view
+    assert not session.captures
+
+
+def test_round2_approval_cannot_be_used_for_full_fleet_execution(session):
+    enable_single_vehicle_trial(session, round2=True)
+    session.mission.single_vehicle_trial = None
+    _, view = preview()
+    assert view["failure_reason"] == "sitl_single_vehicle_trial_required", view
+    assert not session.requests and not session.captures
+
+
+def shorten_fake_calibration_window(session, node):
+    calibration, status = session.store.coordinate_calibration(node)
+    assert status == "calibrated"
+    session.store.update_coordinate_calibration({**calibration, "valid_for_ms": 10000})
+
+
+def offset_store_monotonic(session, monkeypatch):
+    offset = [0.0]
+    monotonic = session.store._monotonic
+    monkeypatch.setattr(session.store, "_monotonic", lambda: monotonic() + offset[0])
+    return offset
+
+
+def test_round2_same_source_replay_does_not_extend_continuity(session, monkeypatch):
+    node = "UAV-01"
+    shorter, status = session.store.coordinate_calibration(node)
+    assert status == "calibrated"
+    shorten_fake_calibration_window(session, node)
+    offset = offset_store_monotonic(session, monkeypatch)
+    old = session.store.managed_calibration_validity(shorter)
+    offset[0] += 8.0
+    session.store.update_coordinate_calibration({**shorter, "valid_for_ms": 60000})
+    repeated = session.store.managed_calibration_validity(shorter)
+    assert repeated["segment_id"] == old["segment_id"]
+    assert 0 < repeated["remaining_ms"] <= 2000
+    offset[0] += 3.0
+    assert session.store.managed_calibration_validity(shorter) is None
+    renew_calibration(session, node)
+    restored = session.store.managed_calibration_validity(shorter)
+    assert restored["segment_id"] != old["segment_id"]
+
+
+@pytest.mark.parametrize("peer_recovery", ["renewed", "not_renewed", "outside_pad"])
+def test_round2_waits_for_parked_peer_without_using_expired_transform(session, monkeypatch, peer_recovery):
+    enable_single_vehicle_trial(session, round2=True)
+    _, view = preview()
+    shorten_fake_calibration_window(session, "UAV-03")
+    offset = offset_store_monotonic(session, monkeypatch)
+    wait_calls = []
+    old_sleep = session.mission.sleep
+    active = session.registry.get_vehicle("UAV-01").session
+    peer = session.registry.get_vehicle("UAV-03").session
+
+    def goto(backend, **kwargs):
+        result = session.goto_adapter(backend, **kwargs)
+        if "max_horizontal_mps" in kwargs:
+            offset[0] += 12
+            assert session.store.ground_landing_context("UAV-03") is None
+        return result
+
+    def wait(seconds):
+        assert active.calls == ["takeoff", "goto", "hold", "goto"] and not peer.calls
+        old_sleep(seconds)
+        wait_calls.append(seconds)
+        if len(wait_calls) == 3 and peer_recovery != "not_renewed":
+            calibration, status = session.store.coordinate_calibration("UAV-03")
+            assert status == "stale"
+            session.store.update_coordinate_calibration({
+                **calibration, "calibration_version": "peer-renewed", "valid_for_ms": 60000,
+                "source_timestamp": newer_source_timestamp(calibration["source_timestamp"]),
+            })
+            if peer_recovery == "outside_pad":
+                peer.fake_position["x_m"] = 0.41
+
+    monkeypatch.setattr(routes.Px4SitlBackend, "execute_goto_action", goto)
+    session.mission.sleep = wait
+    _, run = execute(view)
+    assert len(wait_calls) >= 3 and not peer.calls
+    evidence = run["step_outcomes"][-1]["evidence"]
+    if peer_recovery == "renewed":
+        assert run["result"] == "completed", run
+        assert evidence["sitl_landing"]["entry"]["parked_peers_awaited"] == ["UAV-03"]
+        assert active.calls[-1] == "land"
+    elif peer_recovery == "outside_pad":
+        assert run["failure_reason"] == "launch_position_outside_approval", run
+        assert evidence["node_id"] == "UAV-03" and "land" not in active.calls
+    else:
+        assert run["failure_reason"] == "ground_reference_unavailable", run
+        assert evidence["pending_parked_node_ids"] == ["UAV-03"]
+        assert 20000 <= evidence["waited_ms"] <= 20100 and "land" not in active.calls
+
+
+def test_round2_rejects_a_takeoff_to_land_calibration_gap_even_after_recovery(session, monkeypatch):
+    enable_single_vehicle_trial(session, round2=True)
+    _, view = preview()
+    shorten_fake_calibration_window(session, "UAV-01")
+    offset = offset_store_monotonic(session, monkeypatch)
+
+    def goto(backend, **kwargs):
+        result = session.goto_adapter(backend, **kwargs)
+        if "max_horizontal_mps" in kwargs:
+            offset[0] += 12
+            assert session.store.ground_landing_context("UAV-01") is None
+            calibration, status = session.store.coordinate_calibration("UAV-01")
+            assert status == "stale"
+            session.store.update_coordinate_calibration({
+                **calibration, "calibration_version": "active-after-gap", "valid_for_ms": 60000,
+                "source_timestamp": newer_source_timestamp(calibration["source_timestamp"]),
+            })
+            assert session.store.ground_landing_context("UAV-01") is not None
+        return result
+
+    monkeypatch.setattr(routes.Px4SitlBackend, "execute_goto_action", goto)
+    _, run = execute(view)
+    assert run["failure_reason"] == "sitl_calibration_continuity_broken", run
+    evidence = run["step_outcomes"][-1]["evidence"]
+    assert evidence["takeoff_calibration"]["segment_id"] != evidence["current_calibration"]["segment_id"]
+    assert session.registry.get_vehicle("UAV-01").session.calls == ["takeoff", "goto", "hold", "goto"]
+
+
+def test_round2_failed_landing_retains_dispatch_evidence_without_touchdown_credit(session, monkeypatch):
+    enable_single_vehicle_trial(session, round2=True)
+    _, view = preview()
+
+    def land(backend, **kwargs):
+        result = session.land_adapter(backend, **kwargs)
+        renew_calibration(session, "UAV-01", change="expired")
+        return result
+
+    monkeypatch.setattr(routes.Px4SitlBackend, "execute_land_action", land)
+    _, run = execute(view)
+    assert run["failure_reason"] == "ground_reference_changed_or_stale" and run["waypoints_reached"] == 0, run
+    evidence = run["step_outcomes"][-1]["evidence"]
+    assert evidence["sitl_landing_entry"]["landing_calibration"]["remaining_ms"] >= 56000
+    assert "sitl_calibration_at_takeoff" in evidence and "sitl_landing" not in evidence
 
 
 @pytest.mark.parametrize("changed,reason", [
@@ -447,7 +636,8 @@ def test_review_rechecked_before_first_adapter_call(session, changed, reason):
         session.approval.write_text(json.dumps({**session.manifest, "evidence_id": "other"}), encoding="utf-8")
     elif changed == "new_run":
         session.store.update_simulation_evidence({
-            **session.health, "run_id": "run-3", "source_timestamp": datetime.now(timezone.utc).isoformat(),
+            **session.health, "run_id": "run-3",
+            "source_timestamp": newer_source_timestamp(session.health["source_timestamp"]),
         })
     elif changed == "reject":
         decision = "reject"
@@ -480,7 +670,8 @@ def test_failed_and_retired_run_never_contribute_progress(session, monkeypatch, 
     assert session.registry.get_vehicle("UAV-03").session.calls == []
     failed_progress = routes.mission_progress()
     session.store.update_simulation_evidence({
-        **session.health, "run_id": "run-3", "source_timestamp": datetime.now(timezone.utc).isoformat(),
+        **session.health, "run_id": "run-3",
+        "source_timestamp": newer_source_timestamp(session.health["source_timestamp"]),
     })
     assert routes.mission_progress()["reason"] == "simulation_run_changed"
     assert routes.mission_progress()["waypoints_reached"] is None

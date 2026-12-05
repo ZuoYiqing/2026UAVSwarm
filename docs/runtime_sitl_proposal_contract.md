@@ -39,6 +39,16 @@ LAND 下发前还要在恢复悬停后取得新的同几何标定。Runtime 最�
 
 标定 `calibration_version` 含采样时间，不是几何身份。动作期间仅接纳同仿真 run、同 PX4/Gazebo 原点与进程上下文、同会话 position epoch、同 scene/map 及**逐轴完全相同** NED 平移的新鲜重证。真实平移变化、换原点/地图/run、旧样本回放、过期及动作中变了又改回均不可替代原动作证据。Runtime 不修改标定 TTL，不将新测量的不同平移强行视作续期。
 
+### simple_recon 单机第二轮
+
+用仿真单独签发的单机批准和启动参数 `--sitl-single-vehicle-trial UAV-01`。新批准仍为 `approval_revision:2`，只将 UAV-01 返台 GOTO 的停稳半径收至 **0.15 m**（连续 2 秒及位速门槛不变），留出模式切换余量；`live_conditions.landing_entry_max_return_3d_error_m:0.30` 单独规定恢复悬停后 LAND 入口三维上限，水平仍不超过 **0.30 m**。旧批准未提供这个字段时沿用旧双用途判据；新的单机批准不能用于三机执行。普通 GOTO 的默认容差和 **0.40 m** 落台三维上限均不变。
+
+如果只有停泊队友的标定过期，单机 LAND 前可在**原有 20 秒窗口内**被动等它续期。期间仍检查同 run、身份、会话 epoch、实时位姿、停泊队友 landed/disarmed 和 UAV-01 的入口状态；不用队友的过期平移验证泊位。发 LAND 之前，必须重新通过三机当前标定及泊位检查，且 UAV-01 的悬停重证仍有 **56 秒**以上有效期。等不到会返回节点及等待时长，不下发该步。
+
+UAV-01 从起飞前至 LAND 结案必须保持同一连续标定区间。Runtime 按来源时间和本地接收时间核对相邻有效期；迟到重发不能覆盖中断，几何或位置 epoch 变化也不能继承旧区间。区间中断报告 `sitl_calibration_continuity_broken`；当前无有效证据时仍拒绝。已过派发门禁的 LAND 无论后续成败都保留 `evidence.sitl_landing_entry` 和 `evidence.sitl_calibration_at_takeoff`，这两项不代表落台。只有成功核验时才有 `evidence.sitl_landing.calibration_at_completion`；它与起飞记录同 `simulation_run_id`、同 `segment_id`，且仍有有效期。
+
+本轮联验须在一个**新**的隔离仿真 run 内留档同一 Plan、五步回执和独立 `gazebo-poses.jsonl`；观察器应在人工确认之前已写入该 run 的首帧并持续覆盖到落地稳定。五步通过、标定连续、独立位姿确认台心三维误差 ≤0.40 m 三项缺一不可。旧 run、回执 ACK 或分别运行取得的材料不能补分。
+
 常见拒绝：`fresh_simulation_health_required`、`simulation_approval_invalid`、`simulation_approval_revision_required`、`simulation_run_changed`、`plan_not_approved_by_simulation`、`return_settling_parameters_required`、`invalid_return_settling_parameters`、`sitl_reviewed_preview_required`、`sitl_single_vehicle_trial_not_approved`、`landing_entry_not_settled`、`landing_entry_position_drift`、`landing_entry_outside_approval`、`landing_calibration_renewal_unavailable`、`verified_return_sample_required`、`landing_pad_completion_unverified`。不能把失败/超时自动改成批准重试。
 
 待联合验收提供：Simulation 发布的批准文件和持续的 health/标定、算法受控入口、前端真实请求及人工确认、同一运行的逐步回执/到达样本/落地/截图/耗时。
