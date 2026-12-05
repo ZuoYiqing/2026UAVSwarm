@@ -24,6 +24,7 @@
  */
 (function attachRuntimeApi(global) {
   const DEFAULT_BASE_URL = "http://127.0.0.1:8765/api";
+  const QINGLAN_PREVIEW_BASE_URL = "http://127.0.0.1:18767/api";
   const STORAGE_KEY = "swarm-console.runtime-api-base-url";
   const DEFAULT_TIMEOUT_MS = 5000;
   const DEFAULT_PLAN_TIMEOUT_MS = 20_000;
@@ -132,7 +133,7 @@
     return payload;
   }
 
-  function planningPreview(path, body, opts = {}) {
+  function planningPreview(path, body, opts = {}, baseUrl) {
     const configured = Number(new URLSearchParams(global.location?.search).get("planTimeoutMs"));
     const defaultTimeoutMs = Number.isInteger(configured) && configured > 0 && configured <= 2_147_483_647
       ? configured
@@ -140,6 +141,8 @@
     return request(path, {
       method: "POST",
       body,
+      baseUrl,
+      redirect: baseUrl ? "error" : undefined,
       timeoutMs: opts.timeoutMs ?? defaultTimeoutMs,
       slowHintMs: opts.slowHintMs ?? PLAN_SLOW_HINT_MS,
       onSlow: opts.onSlow,
@@ -188,6 +191,9 @@
       timeoutMs: landTimeoutMs(body),
     }),
     planMission: (body, opts) => planningPreview("/planner/plan-mission", body, opts),
+    previewQinglanCity: (objective, opts) => planningPreview(
+      "/planner/plan-mission", { objective }, opts, QINGLAN_PREVIEW_BASE_URL
+    ),
     sitlPlanPreview: (objective, opts) => planningPreview("/plans/preview", { objective }, opts),
     sitlPlanExecution: planId => request(`/plans/execution?plan_id=${encodeURIComponent(planId)}`, { cache: "no-store" }),
     isLocalSitlRuntime,

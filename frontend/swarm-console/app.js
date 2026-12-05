@@ -27,6 +27,9 @@ const fixtureReceiptNames = new Map([
 // The browser Runtime API provides no plan-write transport. Tests inject this adapter in memory.
 const missionFixture = window.SwarmRuntimeApi?.missionFixture;
 const FIXTURE_PLAN_PREVIEW_TTL_MS = 60_000;
+const QINGLAN_PREVIEW_CATALOG = {
+  scene_id: "qinglan_city_v1", map_version: "qinglan-city-1", catalog_id: "qinglan-city-entities-v1",
+};
 let planPreviewFrame = null;
 let lightweightFrame = null;
 let lightweightReplaySequence = 0;
@@ -276,10 +279,10 @@ function applyActionResult(payload, fallback = {}) {
 async function callRuntime(source, call, fallback, options = {}) {
   try {
     const payload = await call();
-    applyApiSuccess(source, payload);
+    if (options.reportLiveStatus !== false) applyApiSuccess(source, payload);
     return payload;
   } catch (error) {
-    applyApiFailure(source, error, options.notifyFailure !== false);
+    if (options.reportLiveStatus !== false) applyApiFailure(source, error, options.notifyFailure !== false);
     return fallback(error);
   }
 }
@@ -1648,7 +1651,7 @@ function twinPage() {
     const actions = `<button class="button" onclick="setPage('planning')">返回任务规划</button>
       <button class="button" onclick="exitLightweightSimulation()">退出轻量仿真</button>`;
     return `<div class="page twin-page">
-      ${pageTitle("轻量仿真", "根据 Runtime 的目标绑定播放示意轨迹", actions)}
+      ${pageTitle("轻量仿真", "青岚市 · 按只读目标绑定播放示意轨迹", actions)}
       ${panel("三维轨迹演示", simulationFrame(), "twin-panel")}</div>`;
   }
   const summary = fleetSummary();
@@ -1698,10 +1701,11 @@ function planningPage() {
           <div class="planning-actions">
             <button class="button" id="template-plan-example" type="button" onclick="useTemplatePlanExample()"${inputsDisabled}>填入巡检示例</button>
             <button class="button primary" id="template-plan-submit" type="button" onclick="generateRequest()"${inputsDisabled}>${templatePlanButtonLabel()}</button>
-            <button class="button" id="lightweight-simulation-submit" type="button" onclick="generateRequest(undefined, true)"${inputsDisabled}>${lightweight && inFlight ? "识别中…" : "轻量仿真执行"}</button>
+            <button class="button" id="lightweight-simulation-submit" type="button" title="使用青岚市只读预览" onclick="generateRequest(undefined, true)"${inputsDisabled}>${lightweight && inFlight ? "识别中…" : "轻量仿真执行"}</button>
             ${lightweight ? '<button class="button" type="button" onclick="exitLightweightSimulation()">退出轻量仿真</button>' : ""}
           </div>
-          <p class="small">Runtime 根据当前场景目录识别目标，返回只读预览或追问。</p>
+          <p class="small">${lightweight ? "青岚市只读服务识别城市目标，返回目标绑定或追问。"
+            : "Runtime 根据当前场景目录识别目标，返回只读预览或追问。"}</p>
           ${lightweight ? `<p id="lightweight-simulation-status" class="small" role="status"${lightweight.notice ? "" : " hidden"}>${esc(lightweight.notice)}</p>` : ""}`)}
         ${lightweight ? "" : panel("载具状态", vehicleTable(), "scroll")}
       </div>
@@ -2738,6 +2742,10 @@ function simCard(name, detail, status, color) {
   return `<div class="cap-card"><h3>${esc(name)}</h3><div class="small">${esc(detail)}</div><div style="height:76px;margin:10px 0;border:1px solid var(--line-soft);border-radius:7px;background:linear-gradient(135deg,rgba(54,199,244,.16),rgba(66,216,131,.08)),rgba(5,14,18,.8)"></div>${badge(status, color)}</div>`;
 }
 
+function matchesQinglanCatalog(catalog) {
+  return Object.entries(QINGLAN_PREVIEW_CATALOG).every(([key, value]) => catalog?.[key] === value);
+}
+
 function lightweightSimulationPayload(reply) {
   const intent = reply?.intent_resolution;
   const plan = reply?.plan;
@@ -2752,7 +2760,7 @@ function lightweightSimulationPayload(reply) {
 
   const { catalog, bindings } = binding;
   const isId = value => typeof value === "string" && value.trim().length > 0;
-  if (![catalog?.scene_id, catalog?.map_version, catalog?.catalog_id].every(isId)) return null;
+  if (!matchesQinglanCatalog(catalog)) return null;
   const ids = [...bindings.targets, ...bindings.preview_only_targets].map(entry => entry?.entity_id);
   const distinct = new Set(ids);
   if (!ids.length || !ids.every(isId) || distinct.size !== ids.length) return null;
@@ -2799,15 +2807,29 @@ async function generateRequest(missionType, lightweight = false) {
   if (lightweight || wasLightweight) render();
   else renderTemplatePlan();
   try {
-    draft.reply = await callRuntime("plan", () => window.SwarmRuntimeApi.planMission(request, {
+    const service = lightweight ? "青岚市预览" : "Runtime";
+    const opts = {
       onSlow(maxWaitMs) {
-        draft.slowHint = `Runtime 响应较慢，继续等待（最多 ${maxWaitMs / 1000} 秒）`;
+        draft.slowHint = `${service} 响应较慢，继续等待（最多 ${maxWaitMs / 1000} 秒）`;
         renderTemplatePlan();
       },
-    }), error => {
-      draft.error = error.kind === "timeout" ? "Runtime 响应超时" : error.message;
+    };
+    const api = window.SwarmRuntimeApi;
+    draft.reply = await callRuntime("plan", () => lightweight
+      ? api.previewQinglanCity(draft.objective, opts)
+      : api.planMission(request, opts), error => {
+      draft.error = error.kind === "timeout" ? `${service} 响应超时` : error.message;
       return null;
-    }, { notifyFailure: false });
+    }, { notifyFailure: false, reportLiveStatus: !lightweight });
+    if (lightweight && draft.reply) {
+      const { contract_version, execution_authorized, intent_resolution, plan } = draft.reply;
+      if (contract_version !== "1.0" || execution_authorized !== false) {
+        draft.error = "青岚市预览回包的版本或授权状态无效。";
+      } else if (!matchesQinglanCatalog(intent_resolution?.catalog) || (plan && !matchesQinglanCatalog(plan.preview_binding?.catalog))) {
+        draft.error = "只读预览回包的目录与青岚市不一致。";
+      }
+      if (draft.error) draft.reply = null;
+    }
   } finally {
     draft.inFlight = false;
     draft.slowHint = "";

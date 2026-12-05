@@ -569,19 +569,22 @@ test("preview shows slow feedback with the configured limit, then unlocks retry 
 });
 
 // 前端消费端契约用例。真实场景输入另由 Runtime 路由和浏览器联验。
+const cityCatalog = { scene_id: "qinglan_city_v1", map_version: "qinglan-city-1", catalog_id: "qinglan-city-entities-v1" };
+const cityTargets = ["qinglan-riverside-stadium", "qinglan-campus-control-tower"];
+
 function lightweightPlanReply() {
   return {
     contract_version: "1.0", result: "ready", intent_source: "rules", plan_source: "template",
-    execution_authorized: false, intent_resolution: { status: "resolved", mission_type: "inspection_snapshot" },
+    execution_authorized: false, intent_resolution: { status: "resolved", mission_type: "inspection_snapshot", catalog: cityCatalog },
     plan: {
       mission_type: "inspection_snapshot",
       preview_binding: {
         steps_are_outline: true,
-        catalog: { scene_id: "fixture-scene", map_version: "fixture-map", catalog_id: "fixture-catalog" },
+        catalog: cityCatalog,
         bindings: {
-          targets: [{ entity_id: "target-001" }], preview_only_targets: [{ entity_id: "demo-area-001" }],
-          reference_only: [{ entity_id: "building-001" }], excluded_targets: [{ entity_id: "building-001" }],
-          target_order: ["demo-area-001", "target-001"],
+          targets: [], preview_only_targets: cityTargets.map(entity_id => ({ entity_id })),
+          reference_only: [{ entity_id: "qinglan-river-reference" }],
+          excluded_targets: [{ entity_id: "qinglan-river-reference" }],
         },
       },
     },
@@ -591,11 +594,12 @@ function lightweightPlanReply() {
 test("lightweight mode forwards the ordered Runtime binding only after the current iframe declares support", async () => {
   const requests = [];
   let reply = lightweightPlanReply();
-  const h = harness(undefined, { planMission: async body => { requests.push(body); return reply; } });
-  const objective = "先巡检西北区域，再巡检东北视觉标记";
-  h.run(`setPage("planning"); setTemplatePlanObjective(${JSON.stringify(objective)})`);
+  const h = harness(undefined, { previewQinglanCity: async objective => { requests.push(objective); return reply; } });
+  const objective = "先巡检滨河体育场，再核对测控塔。";
+  h.run(`state.apiStatus = "offline"; setPage("planning"); setTemplatePlanObjective(${JSON.stringify(objective)})`);
   await h.run("generateRequest(undefined, true)");
-  assert.deepEqual(JSON.parse(JSON.stringify(requests)), [{ objective }]);
+  assert.deepEqual(requests, [objective]);
+  assert.equal(h.run("state.apiStatus"), "offline", "city availability is independent of the LIVE bridge");
   assert.equal(h.run("state.page"), "twin");
   assert.match(h.run("simulationFrame()"), /mode=lightweight/);
   assert.doesNotMatch(h.run("simulationFrame()"), /planPreview/);
@@ -621,21 +625,21 @@ test("lightweight mode forwards the ordered Runtime binding only after the curre
   assert.deepEqual(first, {
     origin: ready.origin, data: { type: "uav-swarm/lightweight-simulation", payload: {
       version: "1.0", execution_authorized: false, replay_id: first.data.payload.replay_id,
-      intent_source: "rules", scene_id: "fixture-scene", map_version: "fixture-map",
-      catalog_id: "fixture-catalog", target_ids: ["demo-area-001", "target-001"],
+      intent_source: "rules", ...cityCatalog, target_ids: cityTargets,
     } },
   });
   h.listeners.message(ready);
   assert.equal(sent[1].data.payload.replay_id, first.data.payload.replay_id, "the active iframe can reconnect");
-  h.run('setPage("planning"); setTemplatePlanObjective("把参考点列为目标")');
+  h.run('setPage("planning"); setTemplatePlanObjective("巡检青岚河")');
   assert.equal(sent.at(-1).data.payload, null);
   reply = {
     contract_version: "1.0", result: "blocked", execution_authorized: false, intent_source: "rules", plan_source: "none",
-    intent_resolution: { status: "needs_clarification", reason_code: "TARGET_AMBIGUOUS", question: "西侧参考点还是东侧参考点？" },
+    intent_resolution: { status: "needs_clarification", reason_code: "TARGET_REFERENCE_ONLY",
+      question: "青岚河只能作为定位参照，请指定核对目标。", catalog: cityCatalog },
   };
   await h.run("generateRequest(undefined, true)");
   assert.equal(h.run("state.page"), "planning");
-  assert.match(h.run("planningPage()"), /西侧参考点还是东侧参考点/);
+  assert.match(h.run("planningPage()"), /青岚河只能作为定位参照/);
   assert.doesNotMatch(h.run("planningPage()"), /Runtime 模板大纲|预览三机分工/);
   assert.equal(h.run("state.lightweightSimulation.payload"), null);
   h.run('exitLightweightSimulation()');
@@ -649,9 +653,13 @@ test("lightweight playback refuses mismatched authorization, target roles, order
     reply => { reply.intent_source = "none"; },
     reply => { reply.intent_resolution.reason_code = "TARGET_REFERENCE_ONLY"; },
     reply => { reply.plan.mission_type = "other"; },
-    reply => { reply.plan.preview_binding.bindings.reference_only = [{ entity_id: "target-001" }]; },
-    reply => { delete reply.plan.preview_binding.bindings.target_order; },
-    reply => { reply.plan.preview_binding.bindings.target_order = ["target-001", "target-001"]; },
+    reply => { reply.plan.preview_binding.catalog = { ...cityCatalog, map_version: "other-map" }; },
+    reply => { reply.plan.preview_binding.bindings.reference_only = [{ entity_id: cityTargets[0] }]; },
+    reply => {
+      const bindings = reply.plan.preview_binding.bindings;
+      bindings.targets = bindings.preview_only_targets.splice(0, 1);
+    },
+    reply => { reply.plan.preview_binding.bindings.target_order = [cityTargets[0], cityTargets[0]]; },
   ];
   for (const mutate of mutations) {
     const reply = lightweightPlanReply();
@@ -660,9 +668,36 @@ test("lightweight playback refuses mismatched authorization, target roles, order
   }
 });
 
+test("a wrong city catalog or an unavailable city service leaves LIVE state alone and never falls back", async () => {
+  const stale = lightweightPlanReply();
+  stale.intent_resolution.catalog = { scene_id: "simple_recon_v0_1", map_version: "simple_recon_v0_1-map-1",
+    catalog_id: "simple_recon_v0_1-entities-v1" };
+  let failNetwork = false;
+  let liveCalls = 0;
+  const h = harness(undefined, {
+    previewQinglanCity: async () => {
+      if (failNetwork) throw Object.assign(new Error("青岚市预览不可用"), { kind: "network" });
+      return stale;
+    },
+    planMission: async () => { liveCalls++; },
+  });
+  h.run('state.apiStatus = "live"; setPage("planning"); setTemplatePlanObjective("巡检测控塔")');
+  await h.run("generateRequest(undefined, true)");
+  assert.equal(h.run("state.page"), "planning");
+  assert.equal(h.run("state.templatePlan.reply"), null);
+  assert.match(h.run("templatePlanPreview()"), /目录与青岚市不一致/);
+
+  failNetwork = true;
+  await h.run("generateRequest(undefined, true)");
+  assert.match(h.run("templatePlanPreview()"), /青岚市预览不可用/);
+  assert.equal(h.run("state.apiStatus"), "live");
+  assert.equal(h.run("state.templatePlan.inFlight"), false);
+  assert.equal(liveCalls, 0);
+});
+
 test("a pending light preview cannot open its iframe after the operator leaves", async () => {
   let release;
-  const h = harness(undefined, { planMission: () => new Promise(resolve => { release = resolve; }) });
+  const h = harness(undefined, { previewQinglanCity: () => new Promise(resolve => { release = resolve; }) });
   h.run('setPage("planning"); setTemplatePlanObjective("任务目标")');
   const inFlight = h.run("generateRequest(undefined, true)");
   assert.equal(h.run("state.templatePlan.inFlight"), true);
