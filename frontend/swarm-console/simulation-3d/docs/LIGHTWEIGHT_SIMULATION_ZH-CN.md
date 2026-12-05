@@ -8,7 +8,9 @@
 
 主控台只从采用青岚市目录的只读模型预览入口取得回包。沿用现有意图绑定和来源字段：只有明确未授权、成功解析且有合法正向绑定时，才按回包顺序传目标 ID。青岚河仅作定位参照；澄清、拒绝或无有效绑定时不发送可播放数据，已有回放用 `payload: null` 清除。旧 Registry 的 `simple_recon_v0_1` 回包会被拒绝，不能为迁移而替换回包的场景身份。规则来源与模型来源照实显示。
 
-三维发出 `uav-swarm/simulation-ready`（`mode: "lightweight"`）后，可信父页发送 `uav-swarm/lightweight-simulation`：
+轻量模式的 `uav-swarm/simulation-ready` 包含 `mode: "lightweight"` 与 `catalog`。其中 `catalog` 带有本次构建加载的 `scene_id`、`map_version` 和 `catalog_id`。主控台核对这三个字段后才发送预览绑定。缺失或不匹配时，主控台显示预期与实际版本，并提示核对 5179 静态目录。
+
+就绪且版本匹配后，可信父页发送 `uav-swarm/lightweight-simulation`：
 
 ```json
 {

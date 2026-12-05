@@ -2746,6 +2746,12 @@ function matchesQinglanCatalog(catalog) {
   return Object.entries(QINGLAN_PREVIEW_CATALOG).every(([key, value]) => catalog?.[key] === value);
 }
 
+function qinglanCatalogLabel(catalog) {
+  return Object.keys(QINGLAN_PREVIEW_CATALOG)
+    .map(key => typeof catalog?.[key] === "string" && catalog[key] ? catalog[key] : "未上报")
+    .join(" / ");
+}
+
 function lightweightSimulationPayload(reply) {
   const intent = reply?.intent_resolution;
   const plan = reply?.plan;
@@ -3845,7 +3851,18 @@ window.addEventListener("message", (event) => {
     if (state.page !== "twin" || event.data?.type !== "uav-swarm/simulation-ready") return;
     const status = document.getElementById("lightweight-frame-status");
     if (event.data.payload?.mode !== "lightweight" || !window.SwarmConsoleModel.validateSimulationReadyMessage(event.data)) {
+      lightweightFrame = null;
       if (status) status.textContent = "当前三维构建未提供兼容的轻量仿真入口";
+      return;
+    }
+    const catalog = event.data.payload.catalog;
+    if (!matchesQinglanCatalog(catalog)) {
+      lightweightFrame = null;
+      if (status) {
+        const expected = qinglanCatalogLabel(QINGLAN_PREVIEW_CATALOG);
+        const actual = qinglanCatalogLabel(catalog);
+        status.textContent = `青岚市构建版本不匹配。预期 ${expected}。实际 ${actual}。请检查 5179 的 dist。`;
+      }
       return;
     }
     lightweightFrame = frame;

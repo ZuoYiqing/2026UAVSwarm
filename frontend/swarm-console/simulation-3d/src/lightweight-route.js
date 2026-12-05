@@ -5,6 +5,9 @@ const records = new Map(catalog.catalog.map(row => [row.entity_id, row]));
 const targetsInCity = new Set(catalog.preview_only_entity_ids);
 const cruiseHeightM = 65;
 export const LIGHTWEIGHT_VEHICLE_ID = "MR-01";
+export const LIGHTWEIGHT_CATALOG = Object.freeze({
+  scene_id: catalog.scene_id, map_version: catalog.map_version, catalog_id: catalog.catalog_id,
+});
 
 function pointFor(id) {
   const row = Object.hasOwn(catalog.geometry_by_entity_id, id) ? catalog.geometry_by_entity_id[id] : null;
@@ -26,8 +29,8 @@ export function lightweightRoute(payload) {
   if (payload?.version !== "1.0" || payload.execution_authorized !== false
     || !sources.has(payload.intent_source) || typeof payload.replay_id !== "string"
     || !payload.replay_id.trim() || payload.replay_id.length > 128
-    || payload.scene_id !== catalog.scene_id || payload.map_version !== catalog.map_version
-    || payload.catalog_id !== catalog.catalog_id
+    || payload.scene_id !== LIGHTWEIGHT_CATALOG.scene_id || payload.map_version !== LIGHTWEIGHT_CATALOG.map_version
+    || payload.catalog_id !== LIGHTWEIGHT_CATALOG.catalog_id
     || !Array.isArray(payload.target_ids) || !payload.target_ids.length
     || payload.target_ids.length > records.size || new Set(payload.target_ids).size !== payload.target_ids.length) return null;
 

@@ -609,7 +609,8 @@ test("lightweight mode forwards the ordered Runtime binding only after the curre
   const sent = [];
   const frame = { contentWindow: { postMessage: (data, origin) => sent.push({ data, origin }) } };
   const ready = { origin: "http://127.0.0.1:5179", source: frame.contentWindow, data: {
-    type: "uav-swarm/simulation-ready", payload: { contractVersion: "1.0", integration: "parent-snapshot", mode: "lightweight" },
+    type: "uav-swarm/simulation-ready", payload: { contractVersion: "1.0", integration: "parent-snapshot",
+      mode: "lightweight", catalog: cityCatalog },
   } };
   const status = {};
   h.slots.set("simulation-frame", frame);
@@ -618,6 +619,11 @@ test("lightweight mode forwards the ordered Runtime binding only after the curre
   h.listeners.message({ ...ready, origin: "http://127.0.0.1:5188" });
   h.listeners.message({ ...ready, data: { ...ready.data, payload: { ...ready.data.payload, mode: "live" } } });
   assert.match(status.textContent, /未提供兼容/);
+  h.listeners.message({ ...ready, data: { ...ready.data, payload: { ...ready.data.payload, catalog: null } } });
+  assert.match(status.textContent, /构建版本不匹配.*实际 未上报 \/ 未上报 \/ 未上报/);
+  const obsolete = { scene_id: "simple_recon_v0_1", map_version: "simple_recon_v0_1-map-1", catalog_id: "simple_recon_v0_1-entities-v1" };
+  h.listeners.message({ ...ready, data: { ...ready.data, payload: { ...ready.data.payload, catalog: obsolete } } });
+  assert.match(status.textContent, /预期 qinglan_city_v1 \/ qinglan-city-1 \/ qinglan-city-entities-v1。实际 simple_recon_v0_1/);
   assert.deepEqual(sent, []);
   h.listeners.message(ready);
   const first = JSON.parse(JSON.stringify(sent[0]));

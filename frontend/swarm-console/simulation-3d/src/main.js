@@ -45,7 +45,7 @@ import {
   X,
 } from "lucide";
 import { DemoVehicleFeed } from "./demo-vehicle-feed.js";
-import { applyLightweightPose, LIGHTWEIGHT_VEHICLE_ID, lightweightPose, lightweightRoute } from "./lightweight-route.js";
+import { applyLightweightPose, LIGHTWEIGHT_CATALOG, LIGHTWEIGHT_VEHICLE_ID, lightweightPose, lightweightRoute } from "./lightweight-route.js";
 import { VEHICLE_CONTRACT_VERSION } from "./vehicle-contract.js";
 import { VehicleLayer } from "./vehicle-layer.js";
 import { createFlightActionClient } from "./flight-action.js";
@@ -1495,7 +1495,7 @@ if (window.parent !== window) {
       payload: {
         contractVersion: VEHICLE_CONTRACT_VERSION,
         integration: "parent-snapshot",
-        ...(lightweightOnly ? { mode: "lightweight" } : {}),
+        ...(lightweightOnly ? { mode: "lightweight", catalog: LIGHTWEIGHT_CATALOG } : {}),
       },
     },
     parentOrigin,
