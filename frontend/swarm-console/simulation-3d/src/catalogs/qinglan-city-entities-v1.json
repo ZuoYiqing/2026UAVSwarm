@@ -1,0 +1,27 @@
+{
+  "catalog_id": "qinglan-city-entities-v1",
+  "catalog_version": "1.0",
+  "scene_id": "qinglan_city_v1",
+  "map_version": "qinglan-city-1",
+  "frame": "scene_ned",
+  "units": "m",
+  "origin": {"lat_deg": 39.9075, "lon_deg": 116.3913, "alt_m": 0},
+  "catalog": [
+    {"entity_id": "qinglan-campus-runway", "label": "园区跑道", "aliases": ["测试园区跑道", "跑道"], "exclusive_group": null},
+    {"entity_id": "qinglan-campus-control-tower", "label": "测控塔", "aliases": ["测试园区测控塔", "园区塔台"], "exclusive_group": null},
+    {"entity_id": "qinglan-river-interchange", "label": "滨河立交", "aliases": ["高架立交", "青岚河立交"], "exclusive_group": null},
+    {"entity_id": "qinglan-riverside-stadium", "label": "滨河体育场", "aliases": ["体育场", "体育场跑道"], "exclusive_group": null},
+    {"entity_id": "qinglan-river-reference", "label": "青岚河", "aliases": ["河道"], "exclusive_group": null}
+  ],
+  "preview_only_entity_ids": [
+    "qinglan-campus-runway", "qinglan-campus-control-tower", "qinglan-river-interchange", "qinglan-riverside-stadium"
+  ],
+  "reference_only_entity_ids": ["qinglan-river-reference"],
+  "geometry_by_entity_id": {
+    "qinglan-campus-runway": {"geometry": {"position": {"north_m": -145, "east_m": 0, "down_m": -0.35}}},
+    "qinglan-campus-control-tower": {"geometry": {"position": {"north_m": 18, "east_m": 14, "down_m": -48}}},
+    "qinglan-river-interchange": {"geometry": {"position": {"north_m": -580, "east_m": 260, "down_m": -17.6}}},
+    "qinglan-riverside-stadium": {"geometry": {"position": {"north_m": -55, "east_m": 680, "down_m": -1}}},
+    "qinglan-river-reference": {"geometry": {"position": {"north_m": -570, "east_m": 0, "down_m": 0}}}
+  }
+}

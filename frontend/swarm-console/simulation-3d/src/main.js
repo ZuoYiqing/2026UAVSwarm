@@ -1,4 +1,6 @@
 import {
+  ArcType,
+  BoundingSphere,
   Cartesian2,
   Cartesian3,
   Cartographic,
@@ -13,6 +15,7 @@ import {
   LabelStyle,
   Math as CesiumMath,
   Matrix4,
+  PolylineDashMaterialProperty,
   ScreenSpaceEventHandler,
   ScreenSpaceEventType,
   Transforms,
@@ -42,6 +45,7 @@ import {
   X,
 } from "lucide";
 import { DemoVehicleFeed } from "./demo-vehicle-feed.js";
+import { applyLightweightPose, LIGHTWEIGHT_VEHICLE_ID, lightweightPose, lightweightRoute } from "./lightweight-route.js";
 import { VEHICLE_CONTRACT_VERSION } from "./vehicle-contract.js";
 import { VehicleLayer } from "./vehicle-layer.js";
 import { createFlightActionClient } from "./flight-action.js";
@@ -54,6 +58,7 @@ import {
   RuntimeVehicleSnapshotPoller,
   VehicleSnapshotState,
   createRuntimeSnapshotFetcher,
+  hasUsableLiveSnapshot,
 } from "./vehicle-snapshot-state.js";
 
 const SCENE_ANCHOR = Object.freeze({
@@ -224,8 +229,18 @@ const vehicleLayer = new VehicleLayer(viewer, positionToWorld);
 const demoFeed = new DemoVehicleFeed();
 const embedded = window.parent !== window;
 const queryParameters = new URLSearchParams(window.location.search);
+const requestedMode = queryParameters.get("mode");
 const planPreviewMode = queryParameters.get("planPreview");
 const planPreviewEnabled = embedded && ["fixture", "runtime"].includes(planPreviewMode);
+const lightweightOnly = requestedMode === "lightweight" && !planPreviewEnabled;
+const lightweightStatus = document.querySelector("#lightweight-status");
+const flightControls = document.querySelectorAll("[data-flight-control]");
+const replayColor = Color.fromCssColorString("#bd641f");
+const replaySources = { local_model: "本地模型", rules: "规则识别", explicit: "显式指定" };
+const replayIds = new Set();
+const replayEntities = [];
+let cityReplay = null;
+let discoverLive = false;
 const planPreviewStatus = document.querySelector("#plan-preview-status");
 const planPreviewLayer = planPreviewEnabled ? new PlanPreviewLayer(
   viewer.entities,
@@ -236,8 +251,9 @@ const planPreviewLayer = planPreviewEnabled ? new PlanPreviewLayer(
   },
   planPreviewMode,
 ) : null;
-if (planPreviewEnabled) {
-  for (const control of document.querySelectorAll("[data-flight-control]")) control.hidden = true;
+if (lightweightOnly) {
+  elements.liveButton.disabled = true;
+  document.querySelector('#scene-select option[value="recon"]').disabled = true;
 }
 const runtimeApiBaseUrl =
   queryParameters.get("runtimeApiBaseUrl") ||
@@ -259,16 +275,7 @@ viewer.clock.multiplier = 1;
 viewer.clock.shouldAnimate = false;
 
 let activeTileset;
-// 默认场景 = recon（simple_recon_v0_1），而不是 city（青岚市）。
-//
-// 为什么改：Runtime 提供的数据**始终**是 simple_recon_v0_1 那一套
-// （场景身份由 scenarios/<id>/scene.json 决定）。默认选 city 时，
-// 每次对齐都因 scene_id 不匹配而失败，载具位置被丢弃、判为 stale，
-// 表现为"界面上看不到飞机" —— 而这是默认配置造成的，用户什么都没做错。
-//
-// 青岚市仍在场景列表里可选（它有独立的视觉价值），只是物理世界尚未导入，
-// 所以不该作为默认。详见 docs/OPEN_vehicle_capability_semantics_ownership.md
-// 与 docs/TODO_city_world_import.md。
+// Each source keeps its own frame: Qinglan's local illustration never fills the recon fleet.
 let activeSceneId = "recon";
 let activeViewId = "campus";
 let sceneLoadGeneration = 0;
@@ -278,7 +285,7 @@ let latestSnapshot;
 let lastRenderedStale = null;
 
 function formatMissionTime(seconds) {
-  const safeSeconds = Math.max(0, Math.min(demoFeed.durationSeconds, seconds));
+  const safeSeconds = Math.max(0, seconds);
   const minutes = Math.floor(safeSeconds / 60);
   const remainingSeconds = Math.floor(safeSeconds % 60);
   return `${String(minutes).padStart(2, "0")}:${String(remainingSeconds).padStart(2, "0")}`;
@@ -373,7 +380,8 @@ function refreshSelectedTelemetry() {
   elements.telemetryLon.textContent = cartographic ? `${CesiumMath.toDegrees(cartographic.longitude).toFixed(6)}°` : "--";
   const height = vehicle.position?.frame === "ENU" ? vehicle.position.upM : vehicle.position?.altitudeM;
   elements.telemetryAlt.textContent = cartographic && Number.isFinite(height) ? `${height.toFixed(1)} m` : "--";
-  document.querySelector("#telemetry-alignment").textContent = vehicle.alignment?.reason || (worldPosition ? "公共位置已校验" : "场景未对齐");
+  document.querySelector("#telemetry-alignment").textContent = snapshotState.mode === "demo" ? "本地示意坐标"
+    : vehicle.alignment?.reason || (worldPosition ? "公共位置已校验" : "场景未对齐");
   document.querySelector("#telemetry-age").textContent = vehicle.telemetry.ageMs == null ? "--" : `${((vehicle.telemetry.ageMs + Date.now() - record.receivedAtMs) / 1000).toFixed(1)} s`;
   elements.telemetrySpeed.textContent = `${vehicle.velocity.groundSpeedMps.toFixed(1)} m/s`;
   elements.telemetryBattery.textContent =
@@ -418,7 +426,7 @@ function setSelectedVehicle(vehicleId, { notifyParent = true } = {}) {
 
 /** 把本视图的选中项推给父页面（独立打开时是空操作）。 */
 function notifyParentOfSelection(nodeId) {
-  if (window.parent === window) return;
+  if (!embedded || snapshotState.mode !== "live") return;
   const parentOrigin = document.referrer ? new URL(document.referrer).origin : "*";
   window.parent.postMessage(
     { type: "uav-swarm/selection-changed", payload: { nodeId: nodeId || null } },
@@ -459,11 +467,12 @@ function updateSourceUi(snapshot) {
 
 function refreshSourceStatus(nowMs = Date.now()) {
   const status = snapshotState.statusAt(nowMs);
+  const local = status.mode === "demo";
   vehicleLayer.refreshFreshness();
   const mismatched = vehicleLayer.getRecords().filter(record => record.vehicle.alignment?.aligned === false || (record.vehicle.publicValidUntilMs != null && nowMs > record.vehicle.publicValidUntilMs));
   const alignmentElement = document.querySelector("#scene-alignment");
   alignmentElement.dataset.state = status.mode === "demo" ? "demo" : mismatched.length || !latestSnapshot ? "mismatch" : "aligned";
-  alignmentElement.textContent = status.mode === "demo" ? "DEMO · 本地演示坐标" : mismatched.length
+  alignmentElement.textContent = local ? "本地示意坐标 · 非 SITL" : mismatched.length
     ? `场景未对齐 · ${mismatched[0].vehicle.alignment?.reason || "标定已过期"}`
     : !latestSnapshot ? "场景未对齐 · 等待公共坐标证据" : vehicleLayer.getRecords().length ? "公共坐标已校验 · 物理场景未验收" : "等待载具坐标";
   const sourceLabel =
@@ -479,8 +488,8 @@ function refreshSourceStatus(nowMs = Date.now()) {
   elements.sourceUpdated.textContent = formatLastUpdate(status);
   elements.statusDot.dataset.state = status.connection;
   elements.sourceStatus.textContent =
-    status.mode === "demo"
-      ? "LOCAL DEMO"
+    local
+      ? "轻量仿真 · 示意回放"
       : status.stale
         ? "LIVE · STALE"
         : status.connection === "connected"
@@ -492,12 +501,15 @@ function refreshSourceStatus(nowMs = Date.now()) {
   }
 
   elements.liveButton.classList.toggle("active", status.mode === "live");
-  elements.demoButton.classList.toggle("active", status.mode === "demo");
-  elements.playButton.disabled = status.mode === "live";
+  elements.demoButton.classList.toggle("active", local);
+  for (const control of flightControls) control.hidden = planPreviewEnabled || local;
+  elements.playButton.disabled = !local || (lightweightOnly && !cityReplay);
   elements.playButton.textContent =
     status.mode === "live"
       ? "实时"
-      : viewer.clock.shouldAnimate
+      : cityReplay?.pose?.phase === "finished"
+        ? "重播"
+        : viewer.clock.shouldAnimate
         ? "暂停"
         : "播放";
   elements.progress.classList.toggle(
@@ -535,6 +547,13 @@ function applyAcceptedSnapshot(snapshot) {
 function handleRawSnapshot(rawSnapshot, transport) {
   let result;
   try {
+    if (transport !== "demo" && snapshotState.mode === "demo") {
+      if (!discoverLive || !hasUsableLiveSnapshot(rawSnapshot, RECON_SCENE, Date.now())) {
+        return { accepted: false, reason: discoverLive ? "waiting-for-live-pose" : "city-local-source",
+          snapshot: snapshotState.lastSnapshot ?? snapshotState.emptySnapshot() };
+      }
+      enterLiveScene(transport);
+    }
     result = snapshotState.ingest(rawSnapshot, { transport });
   } catch (error) {
     snapshotState.markTransportError(error, { transport });
@@ -546,7 +565,6 @@ function handleRawSnapshot(rawSnapshot, transport) {
     runtimePoller.stop();
   }
   if (result.accepted) {
-    viewer.clock.shouldAnimate = snapshotState.mode === "demo";
     applyAcceptedSnapshot(result.snapshot);
   }
   refreshSourceStatus();
@@ -570,45 +588,137 @@ function clearDisplayedFleet(label) {
   refreshSelectedTelemetry();
 }
 
-function useLive() {
-  runtimePoller.stop();
-  const transport = embedded ? "parent" : "runtime";
+function enterLiveScene(transport) {
+  discoverLive = false;
+  clearLightweightReplay();
   snapshotState.activateLive(transport);
   viewer.clock.shouldAnimate = false;
   lastDemoUpdateSeconds = -1;
   lastRenderedStale = null;
+  if (activeSceneId !== "recon" || sceneLoadGeneration === 0) void loadScene("recon");
   clearDisplayedFleet(embedded ? "MAIN CONSOLE" : "RUNTIME API");
+  vehicleLayer.setSelected("");
+}
+
+function useLive() {
+  if (lightweightOnly) return;
+  runtimePoller.stop();
+  enterLiveScene(embedded ? "parent" : "runtime");
   if (!embedded) {
     runtimePoller.start();
   }
   refreshSourceStatus();
 }
 
-function useDemo() {
+function useDemo({ sceneId = activeSceneId === "campus" ? "campus" : "city", auto = false } = {}) {
   planPreviewLayer?.clear();
-  if (!["city", "campus"].includes(activeSceneId)) loadScene("city");
+  clearLightweightReplay();
   runtimePoller.stop();
+  discoverLive = auto;
   snapshotState.activateDemo();
+  if (activeSceneId !== sceneId || sceneLoadGeneration === 0) void loadScene(sceneId);
+  cancelGotoTarget();
+  elements.gotoArmed.checked = false;
   viewer.clock.currentTime = startTime.clone();
-  viewer.clock.shouldAnimate = true;
+  viewer.clock.shouldAnimate = !lightweightOnly;
   lastDemoUpdateSeconds = -1;
   lastRenderedStale = null;
   clearDisplayedFleet("LOCAL DEMO");
-  updateDemo(viewer.clock);
+  vehicleLayer.setSelected("");
+  updateDemo(viewer.clock, true);
+  if (lightweightOnly) setLightweightStatus("等待已绑定的城市目标");
+  if (discoverLive && !embedded) runtimePoller.start();
 }
 
-function updateDemo(clock) {
-  if (snapshotState.mode !== "demo") {
-    return;
+function setLightweightStatus(text) {
+  lightweightStatus.hidden = !text;
+  if (lightweightStatus.textContent !== text) lightweightStatus.textContent = text;
+}
+
+function clearLightweightReplay() {
+  cityReplay = null;
+  for (const entity of replayEntities.splice(0)) viewer.entities.remove(entity);
+  setLightweightStatus("");
+}
+
+function receiveLightweightReplay(payload) {
+  if (activeSceneId !== "city" || snapshotState.mode !== "demo") return false;
+  const next = lightweightRoute(payload);
+  if (!next) {
+    clearLightweightReplay();
+    viewer.clock.shouldAnimate = false;
+    vehicleLayer.clearTrails();
+    elements.progress.style.width = "0%";
+    elements.missionTime.value = "--";
+    setLightweightStatus(payload === null ? "等待已绑定的城市目标" : "城市目标或地图版本不匹配 · 未回放");
+    refreshSourceStatus();
+    return payload === null;
   }
+  if (replayIds.has(next.id)) return cityReplay?.route.id === next.id;
+  replayIds.add(next.id);
+  if (replayIds.size > 64) replayIds.delete(replayIds.values().next().value);
+
+  const background = cityReplay?.background
+    ?? demoFeed.snapshotAt(JulianDate.secondsDifference(viewer.clock.currentTime, startTime));
+  clearLightweightReplay();
+  vehicleLayer.clearTrails();
+  cityReplay = { route: next, background, pose: null };
+  // Catalog coordinates belong to the synthetic city frame, not the recon frame.
+  const projected = ({ eastM, northM, upM }) => enuToWorld(eastM, northM, upM);
+  const points = [next.legs[0].start, ...next.legs.map(leg => leg.end)].map(projected);
+  replayEntities.push(viewer.entities.add({
+    properties: { semantic: "lightweight_illustration" },
+    polyline: { positions: points, arcType: ArcType.NONE, width: 3,
+      material: new PolylineDashMaterialProperty({ color: replayColor, dashLength: 16 }) },
+  }));
+  for (const target of next.targets) {
+    replayEntities.push(viewer.entities.add({
+      properties: { semantic: "lightweight_illustration", entity_id: target.id },
+      position: projected({ ...target.position, upM: target.position.upM + 0.5 }),
+      point: { color: replayColor, outlineColor: Color.WHITE, outlineWidth: 2, pixelSize: 10, disableDepthTestDistance: Infinity },
+    }));
+  }
+  focusCityView("campus");
+  const bounds = BoundingSphere.fromPoints(points);
+  const aspect = Math.max(0.45, viewer.scene.canvas.clientWidth / viewer.scene.canvas.clientHeight);
+  viewer.camera.lookAt(bounds.center, new HeadingPitchRange(-0.36, -0.8, Math.max(440, bounds.radius * Math.max(2.9, 2.25 / aspect))));
+  setSelectedVehicle(LIGHTWEIGHT_VEHICLE_ID, { notifyParent: false });
+  viewer.clock.currentTime = startTime.clone();
+  viewer.clock.shouldAnimate = true;
+  lastDemoUpdateSeconds = -1;
+  updateDemo(viewer.clock);
+  return true;
+}
+
+function updateDemo(clock, force = false) {
+  if (snapshotState.mode !== "demo" || (lightweightOnly && !cityReplay && !force)) return;
   const elapsed = JulianDate.secondsDifference(clock.currentTime, startTime);
-  if (
+  if (!force &&
     lastDemoUpdateSeconds >= 0 &&
-    Math.abs(elapsed - lastDemoUpdateSeconds) < 0.12
+    Math.abs(elapsed - lastDemoUpdateSeconds) < (cityReplay ? 0.034 : 0.12)
   ) {
     return;
   }
   lastDemoUpdateSeconds = elapsed;
+  if (cityReplay) {
+    const pose = lightweightPose(cityReplay.route, elapsed * 1000);
+    cityReplay.pose = pose;
+    handleRawSnapshot(applyLightweightPose(cityReplay.background, pose, Date.now()), "demo");
+    const target = cityReplay.route.targets.find(item => item.id === pose.waypointId)?.label;
+    const phase = {
+      takeoff: "示意起飞", approach: `前往 ${target}`, visit: `经过 ${target}`,
+      return: "返回园区", land: "示意降落", finished: "示意回放结束",
+    }[pose.phase];
+    setLightweightStatus(`${replaySources[cityReplay.route.source]} · ${phase}`);
+    elements.progress.style.width = `${pose.progress * 100}%`;
+    const seconds = cityReplay.route.durationMs / 1000;
+    elements.missionTime.value = `${formatMissionTime(Math.min(seconds, elapsed))} / ${formatMissionTime(seconds)}`;
+    if (pose.phase === "finished") {
+      clock.shouldAnimate = false;
+      refreshSourceStatus();
+    }
+    return;
+  }
   const result = handleRawSnapshot(demoFeed.snapshotAt(elapsed), "demo");
   if (!result.accepted) {
     return;
@@ -847,7 +957,21 @@ document.querySelectorAll("button[data-panel]").forEach((button) =>
 
 document
   .querySelector("#scene-select")
-  .addEventListener("change", (event) => loadScene(event.target.value));
+  .addEventListener("change", (event) => {
+    const sceneId = event.target.value;
+    if (planPreviewEnabled) {
+      void loadScene(sceneId);
+    } else if (sceneId === "recon") {
+      useLive();
+    } else if (sceneId === "city" || sceneId === "campus") {
+      useDemo({ sceneId });
+    } else {
+      discoverLive = false;
+      clearLightweightReplay();
+      if (snapshotState.mode === "demo") runtimePoller.stop();
+      void loadScene(sceneId);
+    }
+  });
 
 document.querySelector("#home-button").addEventListener("click", () => {
   if (activeSceneId === "city") focusCityView("campus");
@@ -1016,8 +1140,14 @@ elements.landButton.addEventListener("click", () => {
 });
 
 elements.playButton.addEventListener("click", () => {
-  if (snapshotState.mode !== "demo") {
+  if (snapshotState.mode !== "demo" || (lightweightOnly && !cityReplay)) {
     return;
+  }
+  if (cityReplay?.pose?.phase === "finished") {
+    vehicleLayer.clearTrails();
+    viewer.clock.currentTime = startTime.clone();
+    lastDemoUpdateSeconds = -1;
+    cityReplay.pose = null;
   }
   viewer.clock.shouldAnimate = !viewer.clock.shouldAnimate;
   elements.playButton.textContent = viewer.clock.shouldAnimate
@@ -1268,7 +1398,7 @@ pickHandler.setInputAction((movement) => {
     return;
   }
   // 没点到载具 —— 若"飞到这里"已武装，则把该点作为目标
-  if (!planPreviewEnabled && elements.gotoArmed?.checked) {
+  if (!planPreviewEnabled && snapshotState.mode === "live" && elements.gotoArmed?.checked) {
     if (referenceScene.isDemoPickId(picked?.id)) {
       cancelGotoTarget();
       showActionResult("测试标记仅供展示，不可作为前往目标", "error");
@@ -1306,13 +1436,22 @@ const bridge = Object.freeze({
     planPreviewLayer?.expire();
     return {
       sceneId: activeSceneId,
-      dataMode: snapshotState.mode,
+      dataMode: lightweightOnly ? "lightweight" : snapshotState.mode,
       transport: snapshotState.transport,
       connection: snapshotState.statusAt().connection,
       source: latestSnapshot?.source || null,
       vehicleCount: vehicleLayer.getRecords().length,
       selectedVehicleId: vehicleLayer.selectedVehicleId,
       planPreview: planPreviewLayer?.summary ?? null,
+      ...(lightweightOnly ? {
+        executionAuthorized: false,
+        lightweight: cityReplay && {
+          replayId: cityReplay.route.id, intentSource: cityReplay.route.source,
+          vehicleId: LIGHTWEIGHT_VEHICLE_ID, targetIds: cityReplay.route.targets.map(target => target.id),
+          ...structuredClone(cityReplay.pose),
+          paused: !viewer.clock.shouldAnimate && cityReplay.pose?.phase !== "finished",
+        },
+      } : {}),
       alignment: vehicleLayer.getRecords().map(record => ({ id: record.vehicle.id, aligned: record.vehicle.alignment?.aligned ?? snapshotState.mode === "demo", reason: record.vehicle.alignment?.reason || "", position: record.worldPosition ? record.vehicle.position : null, trailLength: record.trailPositions.length })),
     };
   },
@@ -1329,10 +1468,13 @@ const allowedMessageOrigins = new Set([
 window.addEventListener("message", createParentMessageHandler({
   parentWindow: window.parent, selfWindow: window, allowedOrigins: allowedMessageOrigins,
   expectedOrigin: document.referrer ? new URL(document.referrer).origin : null,
-  onSnapshot: payload => applyExternalSnapshot(payload, "parent"),
-  onMode: mode => mode === "demo" ? useDemo() : useLive(),
+  onSnapshot: lightweightOnly ? undefined : payload => applyExternalSnapshot(payload, "parent"),
+  onMode: lightweightOnly ? undefined : mode => mode === "demo" ? useDemo() : useLive(),
   // 父页面切换选中载具：只在本视图应用，**不回推**（否则两边互相触发成环）
-  onSelectVehicle: nodeId => setSelectedVehicle(nodeId || "", { notifyParent: false }),
+  onSelectVehicle: nodeId => {
+    if (snapshotState.mode === "live") setSelectedVehicle(nodeId || "", { notifyParent: false });
+  },
+  onLightweightSimulation: lightweightOnly ? receiveLightweightReplay : undefined,
   onPlanPreview: planPreviewEnabled ? payload => {
     if (snapshotState.mode !== "live") {
       planPreviewLayer.clear();
@@ -1353,21 +1495,21 @@ if (window.parent !== window) {
       payload: {
         contractVersion: VEHICLE_CONTRACT_VERSION,
         integration: "parent-snapshot",
+        ...(lightweightOnly ? { mode: "lightweight" } : {}),
       },
     },
     parentOrigin,
   );
 }
 
-loadScene(activeSceneId);
 window.setInterval(() => {
   planPreviewLayer?.expire();
   refreshSourceStatus();
 }, 250);
 window.addEventListener("beforeunload", () => runtimePoller.stop());
 
-if (queryParameters.get("mode") === "demo") {
-  useDemo();
-} else {
+if (planPreviewEnabled || requestedMode === "live") {
   useLive();
+} else {
+  useDemo({ auto: !lightweightOnly && requestedMode !== "demo" });
 }

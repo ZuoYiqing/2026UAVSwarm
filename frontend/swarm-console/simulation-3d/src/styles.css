@@ -669,14 +669,19 @@ select {
 .map-caption {
   position: absolute;
   left: 306px;
+  right: 62px;
   bottom: 84px;
   color: #edf2e9;
   text-shadow: 0 1px 4px #23342f;
   display: flex;
+  flex-wrap: wrap;
   gap: 9px;
   align-items: center;
   font-size: 11px;
   pointer-events: none;
+}
+#lightweight-status {
+  overflow-wrap: anywhere;
 }
 .map-caption-dot {
   width: 6px;

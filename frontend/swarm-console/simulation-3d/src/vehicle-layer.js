@@ -198,7 +198,7 @@ export class VehicleLayer {
       const trailPositions = freshPose && worldPosition ? [worldPosition.clone()] : [];
       const routeEntity = this.viewer.entities.add({
         id: `vehicle-route:${vehicle.id}`,
-        properties: { semantic: "telemetry_trail", vehicle_id: vehicle.id },
+        properties: { semantic: vehicle.source?.kind === "demo" ? "demo_trail" : "telemetry_trail", vehicle_id: vehicle.id },
         show: this.visible && this.routesVisible,
         polyline: {
           positions: trailPositions,
@@ -341,6 +341,14 @@ export class VehicleLayer {
     this.routesVisible = visible;
     for (const record of this.records.values()) {
       record.routeEntity.show = this.visible && visible;
+    }
+  }
+
+  clearTrails() {
+    for (const record of this.records.values()) {
+      record.trailPositions.length = 0;
+      record.lastTrailTimestampMs = null;
+      record.routeEntity.polyline.positions = [];
     }
   }
 
