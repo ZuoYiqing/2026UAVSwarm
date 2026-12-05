@@ -72,7 +72,10 @@ simulation-3d/
 └─ vite.config.js
 ```
 
-`node_modules/`、`dist/` 和生成的离线 ZIP 都不会提交到 Git。
+`node_modules/` 和生成的离线 ZIP 不提交到 Git。自 `ba3f924` 起，集成发布基线随仓库跟踪
+`dist/`，可用 `git ls-files -- dist` 确认当前版本。该包可直接静态部署，不需要 Node。
+旧分支可能只有源码；如果手工拷贝或重新构建，请按同一发布版本部署主控台和完整的 `dist/`，
+不要把不同版本的入口和 `assets/` 混用。
 
 ## 3. 联网开发机首次安装
 
@@ -405,6 +408,7 @@ npm run dev
 - 浏览器控制台没有 404、CORS 或 WebGL 错误；
 - `site/cesium-static/`、`site/tiles/`、`site/contracts/` 没有遗漏；
 - 离线 ZIP 的 SHA-256 与 `.sha256` 文件一致；
+- 从主控台检查 5179 实际加载的入口 JS 与同版本发布包一致，并按[轻量回放联验](LIGHTWEIGHT_SIMULATION_ZH-CN.md#联验准备)确认画布和计时；仅能看到地图不代表轻量入口兼容；
 - 局域网访问时，服务器防火墙只开放经过批准的端口。
 
 ## 15. 常见故障
@@ -452,8 +456,9 @@ docs/VEHICLE_FEED_CONTRACT_ZH-CN.md
 public/contracts/vehicle-snapshot.schema.json
 ```
 
-页面默认进入 `LIVE`，不会自动播放本地路径。平台数量、ID、类型、位置和 Agent 状态全部
-以外部快照为准。只有点击 `DEMO` 或使用 `?mode=demo` 才会启用两分钟测试数据。
+普通三维入口先显示青岚市演示，发现可用且对齐的公共坐标快照后切换到后端任务坐标。
+显式 `LIVE`、后端参考场景或 SITL 预览只展示外部数据，不会在断线时插入演示载具。
+显式 `?mode=lightweight` 用同一青岚市界面等待模型绑定，不使用 LIVE 数据。
 
 嵌入主控制台时，由主控制台统一获取快照并通过 `postMessage` 发送，三维页不会重复轮询。
 独立运行时请求同源 `/api/vehicle-snapshot`：开发环境由 Vite 代理，长期部署使用离线包中的

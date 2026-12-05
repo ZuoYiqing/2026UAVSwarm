@@ -1,21 +1,65 @@
 // Static build only: no servers, Runtime or SITL.
 import assert from "node:assert/strict";
+import { mkdir, writeFile } from "node:fs/promises";
 import { resolve, sep } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
 import { PNG } from "pngjs";
 import { publicSnapshot } from "./fixtures/public-snapshot.js";
 
 const parent = "http://127.0.0.1:5178";
 const twin = "http://127.0.0.1:5179";
-const dist = resolve("dist");
-const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || "msedge", headless: true });
+const dist = resolve(process.env.UAVSWARM_TWIN_DIST || "dist");
+const evidenceDir = resolve(process.env.UAVSWARM_BROWSER_EVIDENCE_DIR || "test-results");
+const wallClock = process.argv.includes("--wall-clock");
+const disableGpu = process.env.PLAYWRIGHT_DISABLE_GPU === "1";
 const fleet = ["MR-01", "MR-02", "FW-01", "VTOL-01", "UGV-01"];
 const cases = [
   { viewport: { width: 1366, height: 900 }, targets: ["qinglan-campus-control-tower", "qinglan-riverside-stadium"], eastM: 14, northM: 18, source: "local_model" },
   { viewport: { width: 390, height: 844 }, targets: ["qinglan-river-interchange"], eastM: 260, northM: -580, source: "rules" },
 ];
+async function captureCanvas(frame, filename) {
+  const canvas = frame.locator("#cesium-container canvas").first();
+  const screenshot = await canvas.screenshot({ path: resolve(evidenceDir, filename) });
+  const png = PNG.sync.read(screenshot);
+  const colors = new Set();
+  let markerPixels = 0;
+  for (let y = 90; y < png.height - 90; y += 1) {
+    for (let x = 65; x < png.width - 65; x += 1) {
+      const i = (y * png.width + x) * 4;
+      if (i % 16 === 0) colors.add(png.data.readUInt32LE(i));
+      const [r, g, b] = png.data.subarray(i, i + 3);
+      // Require the orange route tone, not general city colors.
+      if (r >= 182 && r <= 195 && g >= 94 && g <= 106 && b >= 24 && b <= 39) markerPixels++;
+    }
+  }
+  return { width: png.width, height: png.height, colors: colors.size, markerPixels };
+}
+
+function sampleTiming(frame) {
+  return frame.evaluate(() => {
+    const { executionAuthorized, lightweight } = window.SwarmSimulationBridge.getState();
+    const canvas = document.querySelector("#cesium-container canvas");
+    const gl = canvas?.getContext("webgl2") ?? canvas?.getContext("webgl");
+    const debug = gl?.getExtension("WEBGL_debug_renderer_info");
+    return {
+      renderer: gl ? gl.getParameter(debug?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER) : null,
+      visibility: document.visibilityState,
+      timeLabel: document.querySelector("#mission-time").value,
+      barPercent: parseFloat(document.querySelector("#timeline-progress").style.width),
+      executionAuthorized,
+      lightweight,
+    };
+  });
+}
+
+await mkdir(evidenceDir, { recursive: true });
+const browser = await chromium.launch({
+  channel: process.env.PLAYWRIGHT_CHANNEL || "msedge", headless: true,
+  args: disableGpu ? ["--disable-gpu"] : [],
+});
 try {
-  for (const { viewport, targets, eastM, northM, source } of cases) {
+  for (const { viewport, targets, eastM, northM, source } of (wallClock ? cases.slice(0, 1) : cases)) {
     const target = targets[0];
     const context = await browser.newContext({ viewport, serviceWorkers: "block" });
     const page = await context.newPage();
@@ -37,7 +81,7 @@ try {
       return asset.startsWith(dist + sep) ? route.fulfill({ path: asset }) : route.abort();
     });
 
-    await page.clock.install();
+    if (!wallClock) await page.clock.install();
     await page.goto(parent, { waitUntil: "domcontentloaded" });
     const frame = page.frameLocator("#twin");
     await frame.locator("#source-status").getByText("轻量仿真 · 示意回放", { exact: true }).waitFor();
@@ -61,6 +105,35 @@ try {
       replay_id: target, scene_id: "qinglan_city_v1", map_version: "qinglan-city-1",
       catalog_id: "qinglan-city-entities-v1", target_ids: targets,
     };
+    if (wallClock) {
+      await send(payload);
+      await inner().waitForFunction(id => window.SwarmSimulationBridge.getState().lightweight?.replayId === id,
+        payload.replay_id, { timeout: 12_000 });
+      const first = await sampleTiming(inner());
+      const startedAt = performance.now();
+      await delay(8000);
+      const after = await sampleTiming(inner());
+      const elapsedWallMs = Math.round(performance.now() - startedAt);
+      const canvas = await captureCanvas(frame, "wall-clock-canvas.png");
+      const result = { dist, browser: browser.version(), viewport, headless: true, disableGpu,
+        elapsedWallMs, first, after, canvas, errors, forbidden };
+      await writeFile(resolve(evidenceDir, "wall-clock.json"), JSON.stringify(result, null, 2) + "\n");
+      assert.equal(first.executionAuthorized, false);
+      assert.equal(after.executionAuthorized, false);
+      assert.equal(after.lightweight?.replayId, payload.replay_id);
+      assert.equal(after.lightweight.vehicleId, "MR-01");
+      assert.match(first.timeLabel, /^\d{2}:\d{2} \/ \d{2}:\d{2}$/);
+      assert.match(after.timeLabel, /^\d{2}:\d{2} \/ \d{2}:\d{2}$/);
+      assert.ok(after.timeLabel.slice(0, 5) > first.timeLabel.slice(0, 5), "Elapsed label did not advance");
+      assert.ok(after.barPercent > first.barPercent, "Playback bar did not advance");
+      assert.notDeepEqual(after.lightweight.position, first.lightweight.position, "Vehicle pose did not change");
+      assert.ok(canvas.colors > 8 && canvas.markerPixels > 15, "The visible scene and orange replay must render");
+      assert.deepEqual(errors, []);
+      assert.deepEqual(forbidden, []);
+      console.log(`${after.renderer}: ${first.timeLabel} -> ${after.timeLabel} in ${elapsedWallMs} ms, ${canvas.markerPixels} orange pixels, zero API requests`);
+      await context.close();
+      continue;
+    }
     const status = frame.locator("#lightweight-status");
     await inner().evaluate(payload => window.postMessage({ type: "uav-swarm/lightweight-simulation", payload }, location.origin), payload);
     await page.clock.runFor(50);
@@ -97,21 +170,8 @@ try {
     assert.equal(visit.lightweight.intentSource, source);
     assert.deepEqual(visit.alignment.map(node => node.id), fleet);
     assert.deepEqual(visit.alignment.slice(1).map(node => node.position), initial.alignment.slice(1).map(node => node.position));
-    const canvas = frame.locator("#cesium-container canvas").first();
-    const screenshot = await canvas.screenshot({ path: `test-results/lightweight-${target}.png` });
-    const png = PNG.sync.read(screenshot);
-    const colors = new Set();
-    let markerPixels = 0;
-    for (let y = 90; y < png.height - 90; y += 1) {
-      for (let x = 65; x < png.width - 65; x += 1) {
-        const i = (y * png.width + x) * 4;
-        if (i % 16 === 0) colors.add(png.data.readUInt32LE(i));
-        const [r, g, b] = png.data.subarray(i, i + 3);
-        // Require the orange route tone, not general city colors.
-        if (r >= 182 && r <= 195 && g >= 94 && g <= 106 && b >= 24 && b <= 39) markerPixels++;
-      }
-    }
-    assert.ok(colors.size > 8 && markerPixels > 15, "The visible scene and orange replay must render");
+    const { colors, markerPixels } = await captureCanvas(frame, `lightweight-${target}.png`);
+    assert.ok(colors > 8 && markerPixels > 15, "The visible scene and orange replay must render");
     if (targets.length > 1) await inner().waitForFunction(target => {
       const live = window.SwarmSimulationBridge.getState().lightweight;
       return live?.phase === "visit" && live.waypointId === target;
@@ -132,7 +192,12 @@ try {
     console.log(`${viewport.width}×${viewport.height} ${target}: catalog pose reached, ${markerPixels} orange pixels, returned to start, reference rejected, zero API requests`);
     await context.close();
   }
+  if (!wallClock) await verifyStandaloneCity();
+} finally {
+  await browser.close();
+}
 
+async function verifyStandaloneCity() {
   const context = await browser.newContext({ serviceWorkers: "block" });
   const page = await context.newPage();
   const requests = [], unexpected = [], errors = [];
@@ -178,6 +243,4 @@ try {
   assert.deepEqual(errors, []);
   console.log("Default city fleet moves offline; a fresh recon snapshot replaces it; LIVE stalls without synthetic nodes");
   await context.close();
-} finally {
-  await browser.close();
 }
