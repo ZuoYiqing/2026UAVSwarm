@@ -1136,6 +1136,13 @@ def _plans_execute_once(
         result["plan"] = {**payload_plan, **{key: value for key, value in result["plan"].items() if key != "steps"},
                           "steps": [{**source, **current}
                                     for source, current in zip(payload_plan["steps"], result["plan"]["steps"])]}
+        outcomes = result.get("step_outcomes", [])
+        if (len(outcomes) == 1 and outcomes[0]["action_type"] == "takeoff"
+                and outcomes[0]["ok"] is False and outcomes[0].get("http_status") is None
+                and "preflight_wait" in outcomes[0]["evidence"]):
+            # The wait moved to the actual launch guard. Preserve the top-level
+            # blocked/detail contract as well as the per-step rejection trail.
+            result.update(result="blocked", execution_authorized=False, detail=outcomes[0]["evidence"])
         if RUNTIME_STATE_STORE.active_simulation_run_id() != review.simulation_run_id:
             result.update(result="failed", failure_reason="simulation_run_changed")
         elif result["result"] == "completed":

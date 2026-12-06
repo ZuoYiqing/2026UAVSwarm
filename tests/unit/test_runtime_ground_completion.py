@@ -181,6 +181,27 @@ def test_parked_diagnostics_distinguish_old_heartbeat_from_cleared_observation(e
     assert reset["heartbeat_sample"]["last_rx_sequence"] == stale["heartbeat_sample"]["sequence"]
 
 
+@pytest.mark.parametrize("change", ["armed", "epoch", "not_landed", "other_mode", "not_loopback", "stale"])
+def test_parked_mode_guard_cannot_send_after_current_state_changes(evidence_session, monkeypatch, change):
+    session, clock = evidence_session
+    session.transport_endpoint = "udpin:127.0.0.1:14541"
+    session.target_system = 2
+    submode = 3 if change == "other_mode" else 6
+    session.dispatch_message(message("HEARTBEAT", base_mode=128 if change == "armed" else 0,
+                                     custom_mode=(4 << 16) | (submode << 24)))
+    session.dispatch_message(message("EXTENDED_SYS_STATE", landed_state=2 if change == "not_landed" else 1))
+    if change == "epoch":
+        session._position_epoch += 1
+    elif change == "not_loopback":
+        session.transport_endpoint = "udpin:192.0.2.1:14541"
+    elif change == "stale":
+        clock[0] += 2.01
+    monkeypatch.setattr(MavlinkBackendSession, "send_command_long",
+                        lambda *a, **k: pytest.fail("mode command must not be sent"))
+    mode = session.set_mode(main_mode=4, sub_mode=3, parked_land_epoch=0)
+    assert mode["confirmed"] is False and mode["mode_command_sent"] is False
+
+
 def feed_home(session, *, home_x=0., local_x=0., global_lat=470000000, boot=1000):
     session.dispatch_message(message("LOCAL_POSITION_NED", x=local_x, y=0., z=-3., time_boot_ms=boot))
     session.dispatch_message(message("GLOBAL_POSITION_INT", lat=global_lat, lon=80000000, time_boot_ms=boot))

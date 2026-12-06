@@ -35,7 +35,7 @@ Simulation 发布本机文件，其他人不能替其签发。传输仍为 `cont
 
 返台 GOTO 使用同一 `LOCAL_POSITION_NED` 帧里的位置和 `vx / vy / vz`，速度缺失或非有限时不按零处理。连续 2 秒须同时符合位置、水平速度和绝对垂直速度限制；超限或样本间隔超过 0.5 秒重新计时。恢复到 `AUTO_LOITER` 后，计划内 LAND 至多等 2 秒取得严格晚于模式恢复游标的同 run/epoch 位速样本，再核对台上方位置和速度；位置漂移与速度超限分别报告 `landing_entry_position_drift`、`landing_entry_not_settled`。不改操作员独立 LAND 的受控恢复入口。
 
-LAND 下发前最多等 20 秒（含等新位速样本），标定至少剩 **56 秒**（LAND 默认命令、两路证据流各 10 秒，观测 25 秒，余量 1 秒）。**三机和其他非单机路径**仍要求一份新的同几何标定，且带时区的 `evidence.capture_window.started_at / finished_at` 整段落在恢复后确认的悬停窗口内。下面的单机试验可以复用仍有足够预算的同几何标定，不要求恰好在悬停期续期。两条路径都不在证据不足时补动作。
+LAND 下发前最多等 20 秒（含等新位速样本），标定至少剩 **56 秒**（LAND 默认命令、两路证据流各 10 秒，观测 25 秒，余量 1 秒）。**普通三机 v2** 仍要求一份新的同几何标定，且带时区的 `evidence.capture_window.started_at / finished_at` 整段落在恢复后确认的悬停窗口内。下述明确获批的试验可以复用仍有足够预算的同几何标定，不要求恰好在悬停期续期。各路径都不在证据不足时补动作。
 
 计划内 LAND 进入适配器前使用内部计划、节点、请求 ID 及轨迹 ID 对账；再次核对当前 run、批准、实时健康、停泊队友、本机位速及所准备的**同一份标定和地面参考**，并重算剩余预算。没有当前匹配证据就不进适配器，返回 `flight_command_sent:false` 和 `sitl_dispatch_refusal`。这两个字段是派发边界的结论，不代表所有后续失败都没发过指令；命令超时、ACK 或结案失败不能反推指令没发。独立操作员恢复 LAND 不要求计划凭证。成功回执的 `evidence.sitl_landing.entry.dispatch_recheck` 留存实际派发复核的位速样本、标定版本和剩余预算。
 
@@ -53,9 +53,21 @@ LAND 下发前最多等 20 秒（含等新位速样本），标定至少剩 **56
 
 仿真侧监测到明确的原点、PX4 进程、Gazebo model 或世界身份变化时，通过已有标定端点提交该节点旧身份的撤销（`status:"unavailable",valid:false`、新的检测时间、`revocation_reason`）。Runtime 只接纳与当前 managed run 和已缓存身份匹配的更新撤销，收到即失效，并拒收较早采样或已撤销原点重新发布。Runtime 观察到的 position epoch 或会话对象改变也会拒绝旧证据。单次配对质量不足不冒充身份变化；TTL 本身不能证明未被观测到的重置或漂移。
 
-**仅该单机模式**启用从起飞前至 LAND 结案的同一连续标定区间判据。Runtime 按来源时间和本地接收时间核对相邻有效期；迟到重发不能覆盖中断，几何或位置 epoch 变化也不能继承旧区间。区间中断报告 `sitl_calibration_continuity_broken`；当前无有效证据时仍拒绝。只要已经形成下降入口凭证，就保留 `evidence.sitl_landing_entry` 和 `evidence.sitl_calibration_at_takeoff`；这两项不表示一定已派发或已触地。只有成功核验时才有 `evidence.sitl_landing.calibration_at_completion`；它与起飞记录同 `simulation_run_id`、同 `segment_id`，且仍有有效期。
+单机模式启用从起飞前至 LAND 结案的同一连续标定区间判据；下述三机串行试验也按架独立使用。Runtime 按来源时间和本地接收时间核对相邻有效期；迟到重发不能覆盖中断，几何或位置 epoch 变化也不能继承旧区间。区间中断报告 `sitl_calibration_continuity_broken`；当前无有效证据时仍拒绝。只要已经形成下降入口凭证，就保留 `evidence.sitl_landing_entry` 和 `evidence.sitl_calibration_at_takeoff`；这两项不表示一定已派发或已触地。只有成功核验时才有 `evidence.sitl_landing.calibration_at_completion`；它与起飞记录同 `simulation_run_id`、同 `segment_id`，且仍有有效期。
 
 回执 `landing_calibration.version_changed_from_handoff` 只比较进入返台步骤时和下降入口的版本，`capture_within_hover_window` 只验证采集时窗。兼容字段 `same_as_handoff` 等于版本未变，`renewed_during_hover` 等于版本变化且采集时窗完整；不能用后者的取反推断同一版本。
+
+### 获批的 simple_recon 三机串行试验
+
+这一独立范围只认主干校正后的仿真导出物：`scope:"pinned_sitl_three_serial_trial_v1"`、`policy_provenance.policy_id:"simple_recon_three_serial_v1"`、精确字节 SHA-256 `ecd10d93b9ab9eed56a0659305b663db985291f288c352991c1014c523935e36`。用同一份经仿真校验的导出文件和当次 `--run-id`，**不要加** `--sitl-single-vehicle-trial`。Runtime 不重新生成批准，只校验、保留策略来源及全部 **15 步**；没有人工确认仍不执行。旧 SHA、修改字节、单机批准和普通 v2 均不能冒用该范围。
+
+此范围单独接收同 run/scene/map/world、同批准 SHA 且逐机实测合格的 `evidence.fixed_translation.authorization.scope:"sitl_three_serial_v1"`，每台最多 **300 秒**。普通 v2 仍按 60 秒并要求悬停内新续期；单机授权不能拿给三机使用。三机逐架从自己的 TAKEOFF 到 LAND 记录各自连续区间，允许复用仍有效且至少剩 56 秒的同几何标定。当前批准不携带单机专用 0.30 m 三维入口字段，三机返台及 LAND 入口三维复核仍是 **0.15 m**；**0.040 m** 标定误差、**0.40 m** 落台、速度、等待和净距边界不变。前一架落台、上锁和待命证据通过之后才评估下一架，也不把曾经通过的停泊样本当成当前证据。
+
+### 重复架次与只读起飞预检
+
+对显式启用的 simple_recon 单机第二轮或上节的三机串行批准，只读任务预览和人工确认后的实际 TAKEOFF 守卫各有**一次最多 8 秒**的缓存读取窗口，每 **250 ms**复核；浏览器当前的预览总预算是 20 秒，还需给算法预留最多 10 秒。普通 `GET /api/preflight` 保持即时诊断。只等暂缺的停泊/未解锁证据，不等已知 armed、离地、身份不符、节点忙或运行/批准变化等硬拒绝。只有某次检查中三机证据同时满足原有要求才放行，心跳 2 秒新鲜度、位姿、标定和台位门槛不变。窗口内不申请流、不向飞控发送指令。预览或起飞步骤的 `preflight_wait` 记录预算、实际等待、重试次数和每次心跳/落地状态；确认有效期届满不能用剩余等待预算启动架次。首步未派发时仍有顶层 `blocked`、`detail`，以及用于对账的守卫回执。
+
+已验收同 run 的计划内 LAND（在台、落地且 disarmed）后，只在该架仍为 `AUTO_LAND` 且当前身份、会话和位置 epoch 一致时，由 Runtime 请求一次固定的 `AUTO_LOITER`。收到 ACK 仍不算结束，必须观察到严格更新、同身份且仍未解锁的模式心跳。若已在 `AUTO_LOITER` 或 `POSCTL`，不再发模式命令。没有公开切模式、自动 ARM 或自动执行另一份计划的入口；独立人工恢复 LAND 不变。落台事实仍在 `sitl_landing`，下次是否可飞单列 `post_landing_standby.next_sortie_ready`，复位未确认时不推进。另一份新计划仍须重新预览并人工确认；同一获批三机计划的后一架也须重新过当前预检。
 
 ### 单机完整落台归档
 

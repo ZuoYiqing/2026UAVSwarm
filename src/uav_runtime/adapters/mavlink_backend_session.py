@@ -1028,6 +1028,7 @@ class MavlinkBackendSession:
         sub_mode: int = 0,
         timeout_s: float = 3.0,
         confirm_timeout_s: float = 3.0,
+        parked_land_epoch: int | None = None,
     ) -> dict[str, Any]:
         """切换 PX4 主飞行模式，并**确认它真的生效**。
 
@@ -1050,12 +1051,32 @@ class MavlinkBackendSession:
 
         with self.command_lock:
             self.start_receive_loop()
-            mode_cursor = self.observation_cursor()
-            generation = self._begin_ack_wait(command)
-            self.send_command_long(
-                command,
-                [float(custom_enabled), float(main_mode), float(sub_mode), 0.0, 0.0, 0.0, 0.0],
-            )
+            params = [float(custom_enabled), float(main_mode), float(sub_mode), 0.0, 0.0, 0.0, 0.0]
+            if parked_land_epoch is None:
+                mode_cursor = self.observation_cursor()
+                generation = self._begin_ack_wait(command)
+                self.send_command_long(command, params)
+            else:
+                # Keep the currently observed parked condition and send together.
+                # Never hold the RX condition across the ACK/mode wait.
+                with self._rx_condition:
+                    state = self.autonomous_state()
+                    source = (state.get("heartbeat_sample") or {}).get("source")
+                    expected = {"system_id": self.expected_target_system or self.target_system,
+                                "component_id": self.expected_target_component or self.target_component}
+                    if (self.backend_mode != "sitl" or not self.backend_enabled
+                            or not self.transport_endpoint.startswith("udpin:127.0.0.1:")
+                            or (main_mode, sub_mode) != (PX4_CUSTOM_MAIN_MODE_AUTO, PX4_CUSTOM_SUB_MODE_AUTO_LOITER)
+                            or self._position_epoch != parked_land_epoch or self.identity_error or source != expected
+                            or state["fresh"] is not True or state["armed"] is not False
+                            or state["landed_fresh"] is not True or state["landed_state"] != 1
+                            or state["mode"] != {"main_mode": PX4_CUSTOM_MAIN_MODE_AUTO,
+                                                 "sub_mode": PX4_CUSTOM_SUB_MODE_AUTO_LAND}):
+                        return {"confirmed": False, "mode_command_sent": False,
+                                "failure_reason": "post_landing_mode_state_changed"}
+                    mode_cursor = self.observation_cursor()
+                    generation = self._begin_ack_wait(command)
+                    self.send_command_long(command, params)
             ack = self.wait_command_ack(command, timeout_s=timeout_s, generation=generation)
 
         ack["command_name"] = "MAV_CMD_DO_SET_MODE"
