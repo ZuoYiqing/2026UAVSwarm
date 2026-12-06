@@ -139,6 +139,8 @@ python3 -B simulation/px4_gazebo/scripts/calibration_loop.py \
 
 省略 `--interval` 时，三台已获确认且证据余量可覆盖下一次采样及 LAND 的 56 秒预算，才进入默认 `120 s` 等待。首次锚定及余量不足时每 `5 s` 重试。显式 `--interval` 指定采样间隔。短周期身份探测独立于续期，约每 8 秒核查已发布节点的 PX4 原点与进程、Gazebo 模型 ID。观察到实际变化时，向原标定端点发送同 run、保留原锚点身份的 `status: "unavailable"` 事件，并停止本进程向该节点续发该锚点。进程重启或试验重新确认须重建证据。取样超时、配对不足或残差超限只报告失败，其他通过的节点可续期。未观测到的变化不能从 TTL 或身份哈希推出。
 
+停泊验证默认周期时，保留发布日志和同 run 的 `/api/vehicle-snapshot` 轮询。从三台均收到长 TTL 起，覆盖一次完整的 `120 s` 等待和三台新版本的确认。每机取源时间年龄与 Runtime 接收年龄的较大值，记录峰值和实际 TTL 减去该年龄的最小余量。标定连续性要求全段 `calibrated`、原点标识一致且余量 ≥ 56 秒。公共位置连续性另查 `public_position_usable`、遥测年龄及 `/api/simulation/status` 的 `all_enabled_px4_connected`，分别报告两项结论。停泊试验全程核对落地上锁与动作回执空列表。
+
 联验仅接受同一个 run 中的三项证据。
 
 - UAV-01 五步全部通过，返台与 LAND 入口分别符合上述判据。
