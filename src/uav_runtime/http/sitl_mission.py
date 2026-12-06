@@ -24,7 +24,9 @@ from uav_runtime.adapters.mavlink_backend_session import (
 )
 from uav_runtime.http.preflight import check_peer_isolation
 from uav_runtime.http.schemas import LandRequest
-from uav_runtime.http.state_store import SitlTrialCalibrationScope
+from uav_runtime.http.state_store import (
+    SINGLE_TRIAL_CALIBRATION_SCOPE, THREE_SERIAL_CALIBRATION_SCOPE, SitlTrialCalibrationScope,
+)
 from uav_runtime.http.sitl_proposal import (
     AXES,
     LANDING_ENTRY_3D_FIELD,
@@ -52,6 +54,9 @@ LAND_HANDOFF_WAIT_S = 20.0
 LAND_POST_RESTORE_SAMPLE_WAIT_S = 2.0
 _LAND_DEFAULTS = LandRequest()
 LAND_MINIMUM_CALIBRATION_MS = 3 * _LAND_DEFAULTS.command_timeout_ms + _LAND_DEFAULTS.observe_timeout_ms + 1000
+THREE_SERIAL_APPROVAL_SCOPE = "pinned_sitl_three_serial_trial_v1"
+THREE_SERIAL_POLICY_ID = "simple_recon_three_serial_v1"
+THREE_SERIAL_APPROVAL_SHA256 = "ecd10d93b9ab9eed56a0659305b663db985291f288c352991c1014c523935e36"
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -136,14 +141,17 @@ class SitlMission:
         self._cache_lock = Lock()
         self._previews: OrderedDict[str, ReviewedPlan] = OrderedDict()
         self._calibration_scope: SitlTrialCalibrationScope | None = None
-        if single_vehicle_trial == "UAV-01" and expected_run_id:
+        if expected_run_id and (single_vehicle_trial == "UAV-01" or self.safety_file.is_file()):
             manifest, _, digest = self._approval()
-            if LANDING_ENTRY_3D_FIELD in manifest["live_conditions"]:
+            if self.repeat_sortie_enabled(manifest):
                 if (self.registry.scene_id != SINGLE_RETURN_TRIAL_SCENE_ID or not self.registry.scene
                         or self.registry.scene.get("map_version") != manifest["map_version"]):
                     raise SitlPlanBlocked("simulation_approval_scene_mismatch")
+                authorization_scope = (THREE_SERIAL_CALIBRATION_SCOPE if self._is_three_serial(manifest)
+                                       else SINGLE_TRIAL_CALIBRATION_SCOPE)
                 self._calibration_scope = SitlTrialCalibrationScope(
                     expected_run_id, manifest["scene_id"], manifest["map_version"], manifest["world_sha256"], digest,
+                    authorization_scope,
                 )
                 self.store.configure_trial_calibration(self._calibration_scope)
 
@@ -172,6 +180,17 @@ class SitlMission:
         except (OSError, ValueError, RecursionError) as exc:
             raise SitlPlanBlocked("simulation_approval_invalid") from exc
         routes = approved_routes(manifest)
+        digest = hashlib.sha256(data).hexdigest()
+        if self._is_three_serial(manifest):
+            provenance = manifest.get("policy_provenance")
+            if (digest != THREE_SERIAL_APPROVAL_SHA256 or not isinstance(provenance, dict)
+                    or provenance.get("policy_id") != THREE_SERIAL_POLICY_ID
+                    or manifest["scene_id"] != SINGLE_RETURN_TRIAL_SCENE_ID
+                    or "single_vehicle_trial_node_id" in manifest["live_conditions"]
+                    or LANDING_ENTRY_3D_FIELD in manifest["live_conditions"]):
+                raise SitlPlanBlocked("simulation_three_serial_approval_unrecognized", approval_sha256=digest)
+            if self.single_vehicle_trial is not None or not self.expected_run_id:
+                raise SitlPlanBlocked("sitl_three_serial_trial_context_required")
         if LANDING_ENTRY_3D_FIELD in manifest["live_conditions"] and self.single_vehicle_trial != "UAV-01":
             raise SitlPlanBlocked("sitl_single_vehicle_trial_required", node_id="UAV-01")
         if self.single_vehicle_trial is not None and (
@@ -179,7 +198,6 @@ class SitlMission:
             or next(iter(routes)) != self.single_vehicle_trial
         ):
             raise SitlPlanBlocked("sitl_single_vehicle_trial_not_approved", node_id=self.single_vehicle_trial)
-        digest = hashlib.sha256(data).hexdigest()
         if self._calibration_scope is not None and self._calibration_scope.approval_sha256 != digest:
             raise SitlPlanBlocked("simulation_approval_changed")
         return manifest, routes, digest
@@ -304,9 +322,14 @@ class SitlMission:
         return {name: state.get(name) for name in ("fresh", "armed", "landed_fresh", "landed_state",
                                                    "heartbeat_sample", "landed_sample", "mode")}
 
+    @staticmethod
+    def _is_three_serial(manifest: dict) -> bool:
+        return manifest.get("scope") == THREE_SERIAL_APPROVAL_SCOPE
+
     def repeat_sortie_enabled(self, manifest: dict) -> bool:
-        return (self.single_vehicle_trial == "UAV-01" and manifest["scene_id"] == SINGLE_RETURN_TRIAL_SCENE_ID
-                and LANDING_ENTRY_3D_FIELD in manifest["live_conditions"])
+        return (self._is_three_serial(manifest)
+                or (self.single_vehicle_trial == "UAV-01" and manifest["scene_id"] == SINGLE_RETURN_TRIAL_SCENE_ID
+                    and LANDING_ENTRY_3D_FIELD in manifest["live_conditions"]))
 
     @staticmethod
     def _recoverable_parked_gap(exc: SitlPlanBlocked) -> bool:
@@ -372,7 +395,7 @@ class SitlMission:
         repeat_sortie_enabled = self.repeat_sortie_enabled(manifest)
         if repeat_sortie_enabled:
             fleet, readiness = self._await_parked_fleet(manifest=manifest, routes=routes, digest=digest,
-                                                      run_id=run_id, phase="preview", standby_node="UAV-01")
+                                                      run_id=run_id, phase="preview", standby_node=next(iter(routes)))
         else:
             fleet = self._fleet(run_id, manifest, routes)
         context = {
@@ -388,6 +411,8 @@ class SitlMission:
         plan = bind_approved_return_parameters(plan, routes)
         plan.update(candidate_id=manifest["candidate_id"], safety_evidence_id=manifest["evidence_id"],
                     world_sha256=manifest["world_sha256"], approval_revision=manifest["approval_revision"])
+        if self._is_three_serial(manifest):
+            plan["policy_provenance"] = deepcopy(manifest["policy_provenance"])
         full_plan = None
         if self.single_vehicle_trial is not None:
             full_plan = plan
@@ -433,7 +458,8 @@ class SitlMission:
             return None
         _, readiness = self._await_parked_fleet(manifest=manifest, routes=routes, digest=digest,
                                                 run_id=review.simulation_run_id, phase="before_takeoff",
-                                                standby_node=launch_node, expires_at=review.expires_at)
+                                                standby_node=launch_node,
+                                                expires_at=review.expires_at if launch_node == next(iter(routes)) else None)
         return readiness
 
     def guard_context(self, review: ReviewedPlan) -> tuple[dict, dict]:
@@ -505,9 +531,9 @@ class SitlFlightGuard:
         self._land_steps = {step["node_id"]: step["step_id"] for step in steps if step["action_type"] == "land"}
         self._landing_entries: dict[str, PreparedLanding] = {}
         self._launch_readiness: dict[str, dict] = {}
-        self._trial = (mission.single_vehicle_trial == "UAV-01"
-                       and review.plan["scene_id"] == SINGLE_RETURN_TRIAL_SCENE_ID)
-        self._takeoff_calibration: dict | None = None
+        self._trial = (review.repeat_sortie_enabled or (mission.single_vehicle_trial == "UAV-01"
+                       and review.plan["scene_id"] == SINGLE_RETURN_TRIAL_SCENE_ID))
+        self._takeoff_calibration: dict[str, dict] = {}
 
     def _check_trial_calibration(self, node_id: str, *, at_takeoff: bool = False,
                                  context: tuple[dict, dict] | None = None) -> dict:
@@ -515,11 +541,11 @@ class SitlFlightGuard:
         if context is None:
             raise SitlPlanBlocked("ground_reference_unavailable", node_id=node_id)
         proof = self.mission.store.managed_calibration_validity(context[0])
+        launch = self._takeoff_calibration.get(node_id)
         if (proof is None or proof["simulation_run_id"] != self.review.simulation_run_id
-                or (not at_takeoff and (self._takeoff_calibration is None
-                    or proof["segment_id"] != self._takeoff_calibration["segment_id"]))):
+                or (not at_takeoff and (launch is None or proof["segment_id"] != launch["segment_id"]))):
             raise SitlPlanBlocked("sitl_calibration_continuity_broken", node_id=node_id,
-                                  takeoff_calibration=self._takeoff_calibration, current_calibration=proof)
+                                  takeoff_calibration=launch, current_calibration=proof)
         return proof
 
     def before(self, step: Any) -> None:
@@ -528,7 +554,7 @@ class SitlFlightGuard:
             if readiness is not None:
                 self._launch_readiness[step.node_id] = readiness
             if self._trial:
-                self._takeoff_calibration = self._check_trial_calibration(step.node_id, at_takeoff=True)
+                self._takeoff_calibration[step.node_id] = self._check_trial_calibration(step.node_id, at_takeoff=True)
             return
         if step.action_type == "land":
             self._landing_entries[step.node_id] = self._check_descent_entry(step.node_id)
@@ -695,7 +721,7 @@ class SitlFlightGuard:
             outcome = replace(outcome, evidence={
                 **outcome.evidence,
                 "sitl_landing_entry": self._landing_entries[step.node_id].entry,
-                "sitl_calibration_at_takeoff": self._takeoff_calibration,
+                "sitl_calibration_at_takeoff": self._takeoff_calibration.get(step.node_id),
             })
         if not outcome.ok:
             return outcome

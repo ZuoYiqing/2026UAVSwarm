@@ -44,7 +44,8 @@ _SIMULATION_CALIBRATION_SOURCES = {
 
 _MAX_CALIBRATION_TTL_MS = 60000
 _TRIAL_CALIBRATION_TTL_MS = 300000
-_TRIAL_CALIBRATION_SCOPE = "sitl_uav01_round2"
+SINGLE_TRIAL_CALIBRATION_SCOPE = "sitl_uav01_round2"
+THREE_SERIAL_CALIBRATION_SCOPE = "sitl_three_serial_v1"
 _ORIGIN_KEYS = ("ref_timestamp", "ref_lat", "ref_lon", "ref_alt", "xy_reset_counter", "z_reset_counter")
 
 
@@ -55,6 +56,7 @@ class SitlTrialCalibrationScope:
     map_version: str
     world_sha256: str
     approval_sha256: str
+    authorization_scope: str = SINGLE_TRIAL_CALIBRATION_SCOPE
 
 
 @dataclass(frozen=True)
@@ -736,7 +738,9 @@ class RuntimeStateStore:
         })
 
     def configure_trial_calibration(self, scope: SitlTrialCalibrationScope) -> None:
-        """Called only by the locally configured, approved single-vehicle Runtime at startup."""
+        """Called only by the locally configured, approved SITL trial at startup."""
+        if scope.authorization_scope not in (SINGLE_TRIAL_CALIBRATION_SCOPE, THREE_SERIAL_CALIBRATION_SCOPE):
+            raise ValueError("trial_calibration_scope_unsupported")
         with self._lock:
             if self._trial_calibration_scope is not None and self._trial_calibration_scope != scope:
                 raise ValueError("trial_calibration_scope_already_configured")
@@ -766,7 +770,7 @@ class RuntimeStateStore:
         evidence = row.get("evidence")
         fixed = evidence.get("fixed_translation") if isinstance(evidence, dict) else None
         if (not isinstance(fixed, dict) or fixed.get("world_sha256") != scope.world_sha256
-                or fixed.get("authorization") != {"scope": _TRIAL_CALIBRATION_SCOPE,
+                or fixed.get("authorization") != {"scope": scope.authorization_scope,
                                                   "approval_sha256": scope.approval_sha256}):
             return _MAX_CALIBRATION_TTL_MS
         error, limit = fixed.get("maximum_error_m"), fixed.get("maximum_allowed_error_m")
