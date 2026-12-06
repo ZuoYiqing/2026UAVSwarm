@@ -22,12 +22,9 @@ def freshness(payload: dict[str, Any], *, now: float | None = None,
               max_ttl_ms: float = 60000) -> tuple[bool, str, float | None]:
     """Check the producer's timestamp, not the time a saved file was read.
 
-    ``max_ttl_ms`` bounds what a producer may claim. It defaults to 60000 so the
-    short-lived health/telemetry evidence keeps its tight upper bound; coordinate
-    calibration passes a larger value because its validity rests on
-    ``local_origin_id`` (PX4 origin + reset counter + process identity + Gazebo
-    model_id) rather than on the TTL, and because Runtime's LAND guard requires a
-    large remaining budget.
+    ``max_ttl_ms`` bounds what a producer may claim. Health, telemetry and
+    ordinary calibration are bounded to 60000. The scoped single-vehicle
+    publisher may extend a fixed translation verified against the trial.
     """
     try:
         if payload.get("contract_version") != "1.0":

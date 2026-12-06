@@ -3,10 +3,14 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any
+
+TRIAL_CALIBRATION_SCOPE = "sitl_uav01_round2"
+TRIAL_CALIBRATION_TTL_MS = 300000
 
 try:
     from .evidence import freshness
@@ -67,11 +71,14 @@ def publish(api_base: str, evidence: dict[str, Any], *, kind: str = "simulation"
     routes = {"simulation": "/simulation/evidence", "calibration": "/coordinates/calibration"}
     if kind not in routes:
         raise ValueError("unsupported_evidence_kind")
-    # 标定证据的 TTL 上限与健康证据不同：标定的安全边界由 local_origin_id
-    # 保证（身份一变立即失效），TTL 只兜住"标定本身很旧"这一种情况；
-    # 而 Runtime 的 LAND 前守卫要求剩余标定预算充足（见 LAND_MINIMUM_CALIBRATION_MS）。
-    # 2026-12-06 起标定 300 s、健康证据仍保持 60 s 上限。
-    max_ttl_ms = 300000 if kind == "calibration" else 60000
+    max_ttl_ms = 60000
+    if kind == "calibration":
+        details = evidence.get("evidence")
+        fixed = details.get("fixed_translation") if isinstance(details, dict) else None
+        authorization = fixed.get("authorization") if isinstance(fixed, dict) else None
+        if (isinstance(authorization, dict) and authorization.get("scope") == TRIAL_CALIBRATION_SCOPE
+                and re.fullmatch(r"[a-f0-9]{64}", str(authorization.get("approval_sha256", "")))):
+            max_ttl_ms = TRIAL_CALIBRATION_TTL_MS
     payload = prepare_publication(evidence, max_ttl_ms=max_ttl_ms)
     request = urllib.request.Request(api_base + routes[kind],
         data=json.dumps(payload, allow_nan=False).encode(),
