@@ -6,7 +6,8 @@ Why this exists
 The 3D view refuses to draw a vehicle until it holds *fresh* public coordinate
 evidence: it must know how Gazebo's world coordinates and each PX4 instance's
 local origin relate.  That mapping is measured, not computed, and the published
-evidence carries a TTL (300 s since 2026-12-06; it was 60 s before).  Before this
+evidence normally carries a TTL of 60 s. The approved fixed-translation
+UAV-01 trial can use a dedicated 300 s window. Before this
 script the operator had to remember to run ``sample_calibration.py`` again every
 minute; forgetting it made the aircraft disappear mid-demonstration, which looks
 like a software fault but is the documented safety behaviour.
@@ -32,7 +33,7 @@ import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 try:  # Linux / WSL: this is where the loop actually runs.
     import fcntl
@@ -49,7 +50,13 @@ from calibration import capture_readonly_calibrations, preserve_validated_transl
 from ground_reference import from_managed_world
 from harness import RUNTIME_ROOT, load_manifest
 from runtime_evidence import publish
-from sample_calibration import resolve_manifest_path
+
+try:
+    from .sample_calibration import resolve_manifest_path
+    from .trial_calibration import IDENTITY_PROBE_INTERVAL_S, TrialCalibration
+except ImportError:
+    from sample_calibration import resolve_manifest_path
+    from trial_calibration import IDENTITY_PROBE_INTERVAL_S, TrialCalibration
 
 STATE_PATH = RUNTIME_ROOT / "harness_state.json"
 
@@ -66,18 +73,11 @@ PID_PATH = RUNTIME_ROOT / "calibration_loop.pid"
 #: process exits, so there is no "who deletes it" question at all.
 WORKER_LOCK_PATH = RUNTIME_ROOT / "calibration_loop.lock"
 
-#: Default pause between rounds, in seconds.
-#:
-#: 2026-12-06: TTL 从 60 s 提高到 300 s 之后，续期不再是安全关键路径。
-#: 标定的安全边界由 ``local_origin_id`` 保证（PX4 原点 + reset counter +
-#: 进程身份 + Gazebo model_id 的哈希），身份一变立即失效；TTL 只兜住
-#: "标定本身很旧"这一种情况。两个世界在各自生命周期内不变，静止测得的
-#: 平移量不会漂移，因此对齐一次即可长期成立，续期只是定期再确认。
-#:
-#: 旧值 35 s 是为 60 s TTL 设计的（一轮约 13 s 采集，峰值年龄要压在 60 s 内）。
-#: 现在 300 s TTL 下，120 s 间隔对应的峰值年龄约 133 s，仍有 167 s 余量，
-#: 同时把循环对 Gazebo 的采样占用降到原来的约 1/4，减少对 RTF 的影响。
-DEFAULT_INTERVAL_S = 120.0
+DEFAULT_INTERVAL_S = 35.0
+TRIAL_INTERVAL_S = 120.0
+TRIAL_RETRY_INTERVAL_S = 5.0
+# Work ahead of the Runtime LAND budget. This affects only sampler cadence.
+TRIAL_LAND_RESERVE_S = 56.0
 
 #: How many consecutive "the PX4 processes are gone" rounds to tolerate before
 #: giving up.  A *stale* ``harness_state.json`` (left behind by a crash or a
@@ -227,6 +227,7 @@ def refresh_once(
     state_path: Path | None = None,
     expected_run: str | None = None,
     preserved: dict[str, tuple[dict[str, Any], bool]] | None = None,
+    trial: TrialCalibration | None = None,
 ) -> tuple[bool, str]:
     """Capture and publish one round of calibration evidence.
 
@@ -246,11 +247,15 @@ def refresh_once(
     try:
         manifest = load_manifest(config)
         if preserved is None:
+            if trial is not None:
+                return False, "trial calibration requires fixed translation"
             calibrations = capture_readonly_calibrations(manifest, duration_s=duration_s)
         else:
             if state_path is None or expected_run is None or not should_continue(state_path, expected_run):
                 return False, "run changed before fixed translation capture"
             ground = from_managed_world(manifest, json.loads(state_path.read_bytes()))
+            if trial is not None:
+                trial.validate_binding(ground)
             calibrations = capture_readonly_calibrations(
                 manifest, duration_s=duration_s, interpolate=True, node_failures=node_failures,
             )
@@ -258,6 +263,8 @@ def refresh_once(
                 return False, "run changed during capture; discarded before publish"
             if from_managed_world(manifest, json.loads(state_path.read_bytes())) != ground:
                 return False, "world changed during fixed translation capture"
+            if trial is not None:
+                trial.validate_binding(ground)
     except Exception as exc:  # noqa: BLE001 - reported, not swallowed
         return False, f"capture failed: {type(exc).__name__}:{exc}"
     if expected_run is not None and state_path is not None:
@@ -311,11 +318,23 @@ def refresh_once(
                         unverified.append(f"{node}: fixed_translation_waiting_for_second_window")
                         continue
                 row = preserve_validated_translation(row, previous, world_sha256=world_hash)
+                if trial is not None:
+                    row = trial.scoped_evidence(row)
             except (KeyError, TypeError, ValueError) as exc:
                 unverified.append(f'{row.get("node_id")}: {exc}')
                 continue
         try:
             response = publish(runtime_base, row, kind="calibration")
+            if trial is not None:
+                stored = (response.get("response") or {}).get("calibration") or {}
+                accepted_ttl = stored.get("valid_for_ms")
+                if (stored.get("status") != "calibrated"
+                        or stored.get("calibration_version") != row["calibration_version"]
+                        or type(accepted_ttl) is not int or accepted_ttl != response.get("published_valid_for_ms")
+                        or not 60000 < accepted_ttl <= row["valid_for_ms"]):
+                    unverified.append(f"{row['node_id']}: trial_calibration_not_acknowledged")
+                    continue
+                row = {**row, "valid_for_ms": accepted_ttl}
             published.append(response)
             if preserved is not None and response.get("http_status") == 200:
                 preserved[row["node_id"]] = row, True
@@ -336,12 +355,18 @@ def refresh_once(
     return accepted == expected_count, "; ".join(details)
 
 
-def _sleep_watching(seconds: float, state_path: Path, run_id: str) -> bool:
+def _sleep_watching(
+    seconds: float, state_path: Path, run_id: str, *, monitor: Callable[[], None] | None = None,
+) -> bool:
     """Sleep in short slices so a stopped simulation ends the loop promptly."""
     deadline = time.monotonic() + seconds
+    next_probe = time.monotonic() + IDENTITY_PROBE_INTERVAL_S
     while time.monotonic() < deadline:
         if not should_continue(state_path, run_id):
             return False
+        if monitor is not None and time.monotonic() >= next_probe:
+            monitor()
+            next_probe = time.monotonic() + IDENTITY_PROBE_INTERVAL_S
         time.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
     return should_continue(state_path, run_id)
 
@@ -356,7 +381,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--runtime", default="http://127.0.0.1:8765/api")
     parser.add_argument("--duration", type=float, default=10.0)
-    parser.add_argument("--interval", type=float, default=DEFAULT_INTERVAL_S)
+    parser.add_argument("--interval", type=float, help="pause override (35 s ordinary, 120 s ready UAV-01 trial)")
     parser.add_argument(
         "--once",
         action="store_true",
@@ -365,6 +390,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--preserve-translation", action="store_true",
         help="Recheck each accepted translation against new poses before renewing it for this run.",
+    )
+    parser.add_argument(
+        "--uav01-round2-approval", type=Path,
+        help="Use the verified UAV-01-only approval and scoped fixed-translation TTL.",
     )
     parser.add_argument("--state", type=Path, default=STATE_PATH)
     parser.add_argument("--pid-file", type=Path, default=PID_PATH)
@@ -379,10 +408,15 @@ def main(argv: list[str] | None = None) -> int:
 
     if not 2 <= args.duration <= 10:
         parser.error("--duration must be in 2..10")
-    if args.interval < 0:
+    if args.interval is not None and args.interval < 0:
         parser.error("--interval must be >= 0")
     if args.once and args.preserve_translation:
         parser.error("--preserve-translation requires a continuous managed run")
+    if args.uav01_round2_approval and not args.preserve_translation:
+        parser.error("--uav01-round2-approval requires --preserve-translation")
+    args.default_interval = args.interval is None
+    if args.default_interval:
+        args.interval = TRIAL_INTERVAL_S if args.uav01_round2_approval else DEFAULT_INTERVAL_S
 
     run_id = state_run_id(args.state)
     if run_id is None and not args.once:
@@ -441,6 +475,22 @@ def main(argv: list[str] | None = None) -> int:
 
 def _run(args: argparse.Namespace, config: Path, run_id: str | None) -> int:
     preserved = {} if args.preserve_translation else None
+    trial = None
+    if args.uav01_round2_approval:
+        assert run_id and preserved is not None
+        try:
+            trial = TrialCalibration(args.uav01_round2_approval, config, args.state, run_id, args.runtime)
+        except (OSError, RuntimeError, ValueError, KeyError) as exc:
+            print(f"calibration_loop: trial calibration refused ({exc})", file=sys.stderr)
+            return 2
+
+    def monitor() -> None:
+        assert trial is not None and preserved is not None
+        try:
+            trial.watch(preserved)
+        except (OSError, RuntimeError, ValueError, KeyError) as exc:
+            print(f"calibration_loop: identity observation unavailable ({exc})", file=sys.stderr, flush=True)
+
     try:
         misses = 0
         while True:
@@ -451,6 +501,7 @@ def _run(args: argparse.Namespace, config: Path, run_id: str | None) -> int:
                 state_path=args.state,
                 expected_run=run_id,
                 preserved=preserved,
+                trial=trial,
             )
             stamp = time.strftime("%H:%M:%S")
             print(
@@ -481,7 +532,17 @@ def _run(args: argparse.Namespace, config: Path, run_id: str | None) -> int:
                     return 0
             else:
                 misses = 0
-            if not _sleep_watching(args.interval, args.state, run_id or ""):
+            if trial is None:
+                active = _sleep_watching(args.interval, args.state, run_id or "")
+            else:
+                monitor()
+                assert preserved is not None
+                delay = args.interval
+                if args.default_interval and not trial.can_wait(preserved, delay + args.duration + TRIAL_LAND_RESERVE_S):
+                    delay = TRIAL_RETRY_INTERVAL_S
+                print(f"calibration_loop: next capture in {delay}s", flush=True)
+                active = _sleep_watching(delay, args.state, run_id or "", monitor=monitor)
+            if not active:
                 print("calibration_loop: simulation stopped; exiting", flush=True)
                 return 0
     except KeyboardInterrupt:
