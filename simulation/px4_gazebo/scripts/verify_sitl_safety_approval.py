@@ -89,7 +89,14 @@ def _three_serial_approval(basis: dict) -> dict:
     }
     limits = approval["live_conditions"]
     limits.pop("single_vehicle_trial_node_id")
-    limits["landing_entry_max_return_3d_error_m"] = 0.30
+    # Do not carry the UAV-01 trial's return-entry bound into the three-vehicle
+    # envelope. Runtime treats `landing_entry_max_return_3d_error_m` as a
+    # single-vehicle-only field and rejects any approval that has it while not
+    # running the UAV-01 trial (sitl_mission.SitlMission._approval ->
+    # sitl_single_vehicle_trial_required). The three-vehicle descent entry
+    # already falls back to arrival_tolerance_m (0.15 here), which is stricter
+    # than 0.30, so dropping the field tightens rather than relaxes the bound.
+    limits.pop("landing_entry_max_return_3d_error_m", None)
     limits["execution_policy"] = (
         "Isolated SITL serial three-vehicle trial. Human confirmation of the exact Runtime preview. "
         "Only one aircraft may fly at a time. Require its landing and disarm proof before the next launch."
@@ -111,7 +118,7 @@ def _check_routes(
                           or limits.get("landing_entry_max_return_3d_error_m") != 0.30):
         raise ValueError("approved_uav01_round2_entry_outside_review")
     if three_serial_policy and ("single_vehicle_trial_node_id" in limits
-                                or limits.get("landing_entry_max_return_3d_error_m") != 0.30):
+                                or "landing_entry_max_return_3d_error_m" in limits):
         raise ValueError("approved_three_serial_entry_outside_review")
     geometry_routes = deepcopy(routes)
     for route in geometry_routes:

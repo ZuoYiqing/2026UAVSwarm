@@ -79,7 +79,7 @@ def test_three_serial_policy_deterministically_derives_only_its_trial_envelope(t
     output = tmp_path / "three-serial.json"
     assert approval.main(["--three-serial-policy", "--output", str(output)]) == 0
     raw = approval.verify(revision=2, three_serial_policy=True, exported_file=output)
-    assert hashlib.sha256(raw).hexdigest() == "edba49d8cb99337e424be08c05480b231ac38711aed62fda2033837941eb0f8d"
+    assert hashlib.sha256(raw).hexdigest() == "ecd10d93b9ab9eed56a0659305b663db985291f288c352991c1014c523935e36"
     base, derived = json.loads(approval.verify(revision=2)), json.loads(raw)
     assert derived["scope"] == approval.THREE_SERIAL_POLICY_SCOPE
     assert derived["execution_authorized"] is False
@@ -88,14 +88,18 @@ def test_three_serial_policy_deterministically_derives_only_its_trial_envelope(t
     }
     limits = derived["live_conditions"]
     assert "single_vehicle_trial_node_id" not in limits
-    assert limits["landing_entry_max_return_3d_error_m"] == 0.30
+    # The three-vehicle envelope must not carry the UAV-01 trial's return-entry
+    # bound: Runtime rejects any approval that has it while not running the
+    # UAV-01 trial (sitl_single_vehicle_trial_required). The descent entry falls
+    # back to arrival_tolerance_m (0.15), which is stricter than 0.30.
+    assert "landing_entry_max_return_3d_error_m" not in limits
     for key in ("launch_position_m", "node_id", "task_id"):
         assert [r[key] for r in derived["routes"]] == [r[key] for r in base["routes"]]
     for route in derived["routes"]:
         assert route["steps"][-2]["params"]["arrival_tolerance_m"] == 0.15
         route["steps"][-2]["params"]["arrival_tolerance_m"] = 0.30
     assert derived["routes"] == base["routes"]
-    assert {k: v for k, v in limits.items() if k not in {"landing_entry_max_return_3d_error_m", "execution_policy"}} == {
+    assert {k: v for k, v in limits.items() if k not in {"execution_policy"}} == {
         k: v for k, v in base["live_conditions"].items() if k not in {"single_vehicle_trial_node_id", "execution_policy"}
     }
     with pytest.raises(ValueError, match="pinned_sha256_mismatch"):
