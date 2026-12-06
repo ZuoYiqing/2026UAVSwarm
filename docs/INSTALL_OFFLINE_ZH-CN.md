@@ -1,4 +1,4 @@
-﻿# 安装部署手册（小白版）
+# 安装部署手册（小白版）
 
 > 目标读者：**完全没有接触过这个项目的人，或者一个智能体**。
 > 读完并按步骤做，就能在一台新电脑上把系统跑起来。
@@ -402,37 +402,69 @@ OPTIONS http://127.0.0.1:18767/api/planner/plan-mission
 
 ---
 
-# 第 7 章：路线 B（真飞仿真）—— 可选，且目前有阻塞
+# 第 7 章：路线 B（真飞仿真）—— 可选
 
 **⚠️ 建议先跳过这一章。** 路线 A 能跑通就已经能演示了。
 **本章需要 Linux（通常用 WSL2 + Ubuntu），Windows 原生跑不了 PX4。**
 
-## 7.0 先说结论：本版本只有前 4 步能过
+## 7.0 先说结论：现在两条路线都能跑通
+
+**这是 `main = f6044e0` 的实测结果（2026-12-06）：**
+
+### 单机试验（UAV-01）
 
 ```
-✅ UAV-01-01-takeoff        高度 9.74 m
+✅ UAV-01-01-takeoff        高度 9.71 m
 ✅ UAV-01-02-goto
 ✅ UAV-01-03-hold_position
-✅ UAV-01-04-goto           返台到位 0.208 m
-❌ UAV-01-05-land           landing_entry_position_drift（误差 0.302 m > 门槛 0.30）
+✅ UAV-01-04-goto           返台到位 0.067 m
+✅ UAV-01-05-land           落台三维误差 0.1006 m（门槛 0.40）
+
+result = completed   耗时 74.6~77.0 秒
 ```
 
-**两个已知阻塞：**
-1. **降落入口判据差 2~9 毫米** —— 返台后位置 0.302~0.309 米 vs 门槛 0.30 米
-2. **标定续期几乎失败** —— 门槛 0.040 米，实测误差 0.043~0.170 米
+### 三机串行（UAV-01 → UAV-02 → UAV-03）
 
-**跑不通是正常的，不是你没装对。**
+```
+✅ 15/15 步全部通过   耗时 212.4 秒
+
+同一时刻只有一架在空中：
+  [ 60s] 01:LAND/3.7m/armed   02:LOITER/0m     03:LOITER/0m
+  [120s] 01:LOITER/0.0m       02:UNKNOWN/10m   03:LOITER/0m
+  [180s] 01:LOITER/0.1m       02:LOITER/0.0m   03:UNKNOWN/10.1m
+```
+
+### 同一个仿真 run 内连飞两轮
+
+```
+第 1 轮: completed 15/15  199.1 秒
+第 2 轮: completed 15/15  198.6 秒
+```
+
+**每架降落后会自动切回 LOITER，所以第二轮可以直接起飞，不用重启仿真。**
+
+### 曾经的两个阻塞已经修好
+
+| 旧的阻塞 | 现在 |
+|---|---|
+| 降落入口判据差 2~9 毫米（0.302 vs 0.30） | ✅ 三机容差 0.15，实测到位 0.067 m |
+| 标定续期几乎失败（0.043~0.170 > 0.040） | ✅ 合格样本 TTL 延长到 300 秒，更容易同时有效；**0.040 门槛没放宽** |
+
+**重要：0.040 米的残差门槛没有放宽。** 只是让"本来合格"的样本保留更久，
+超差样本仍然被拒（实测 0.041~0.073 的样本照样被拒绝）。
 
 ## 7.1 额外需要装什么
 
 | 项 | 说明 |
 |---|---|
 | WSL2 + Ubuntu 22.04 | Windows 上跑 PX4 用 |
-| PX4-Autopilot | 已编译，通常在 `~/PX4-Autopilot` |
-| Gazebo | 通常随 PX4 一起装 |
-| pymavlink | `pip install pymavlink` |
-| 仓库依赖 | `pip install -r requirements.txt` |
+| PX4-Autopilot @ `171f0f38` | 已编译，通常在 `~/PX4-Autopilot`；**commit 必须匹配**，否则批准校验会失败 |
+| Gazebo 8.14.0 | 通常随 PX4 一起装 |
+| pymavlink >= 2.4.40 | `pip install pymavlink`（只有真飞需要） |
 | NVIDIA 驱动 + WSL GPU 直通 | 否则仿真只有 0.1 倍速，起不来 |
+
+**⚠️ 一定要用普通用户跑，不要用 root。** root 的 `$HOME` 是 `/root`，
+harness 会去找 `/root/PX4-Autopilot`，commit 对不上，批准校验直接失败。
 
 ## 7.2 启动顺序（严格按 1→7）
 
@@ -465,33 +497,33 @@ done
 ### 第 2 步：拿 run_id
 
 ```bash
-RUN=$(python3 -c 'from simulation.px4_gazebo.harness import read_state; print(read_state()["run_id"])')
+RUN=$(python3 -c 'import json;print(json.load(open(".runtime/px4_gazebo/harness_state.json"))["run_id"])')
 echo "run_id = $RUN"
 ```
 
-### 第 3 步：导出 v2 批准文件
+### 第 3 步：导出单机试验批准文件
+
+**★ 单机试验必须用 `--uav01-round2`，不是 `--revision 2`。**
+用 v2 会被 Runtime 拒绝（`sitl_single_vehicle_trial_required`）。
 
 ```bash
 python3 -B simulation/px4_gazebo/scripts/verify_sitl_safety_approval.py \
-  --revision 2 --output /tmp/approval-v2.json
+  --uav01-round2 --output /tmp/approval-uav01-round2.json
 
-python3 -B simulation/px4_gazebo/scripts/verify_sitl_safety_approval.py \
-  --revision 2 --verify-file /tmp/approval-v2.json
-```
-
-**期望第二行命令输出 SHA-256：**
-```
-27aaa547cf487d174af9d71cd2faa3143e1b7f4060b050bb557b9cf54c9ac9eb
+# 校验，必须正好是这个 SHA-256：
+sha256sum /tmp/approval-uav01-round2.json
+# 期望：1b2def89288e080c451e421f148e3023eb3cee1993d47fabe85a433b40e75f82
 ```
 
 ### 第 4 步：起算法服务（18766）
 
 ```bash
-cd algorithm_lab/mission_llm_poc
+cd "$REPO/algorithm_lab/mission_llm_poc"
 PYTHONPATH=src python3 -B -m uavswarm_llm_lab.sitl_three_stations_http \
   --scene "$REPO/scenarios/simple_recon_v0_1/scene.json" \
   --world "$REPO/scenarios/simple_recon_v0_1/worlds/simple_recon_v0_1.sdf" \
-  --safety-file /tmp/approval-v2.json --port 18766
+  --safety-file /tmp/approval-uav01-round2.json --port 18766
+cd "$REPO"
 ```
 
 **验证：** `ss -tlnp | grep 18766` 应有监听。
@@ -499,32 +531,46 @@ PYTHONPATH=src python3 -B -m uavswarm_llm_lab.sitl_three_stations_http \
 ### 第 5 步：起 Runtime（8765，单机试验模式）
 
 ```bash
-cd "$REPO"
-export UAV_RUNTIME_VEHICLE_CONFIG="$REPO/config/vehicles.sitl.json"
 PYTHONPATH="$REPO/src" UAV_RUNTIME_TELEMETRY_ENABLED=1 \
 python3 -B -m uav_runtime.http.server \
-  --vehicle-config "$UAV_RUNTIME_VEHICLE_CONFIG" \
   --run-id "$RUN" \
   --sitl-planner-url http://127.0.0.1:18766/api/algorithm/sitl-preview \
-  --sitl-safety-file /tmp/approval-v2.json \
+  --sitl-safety-file /tmp/approval-uav01-round2.json \
   --sitl-single-vehicle-trial UAV-01
 ```
 
-**`--sitl-single-vehicle-trial UAV-01` 是单机试验模式，只让 UAV-01 飞。**
-**不加这个参数就是三机模式（本版本会失败）。**
+**`--sitl-single-vehicle-trial UAV-01` 是单机试验模式。**
+
+**不带这个参数是三机模式** —— 三机路线见 7.8，用的是另一份批准文件。
 
 **验证：** `curl -s http://127.0.0.1:8765/api/health` 应返回 JSON。
 
-### 第 6 步：起标定循环
+**然后等三机 MAVLink 端口绑定（约 10 秒）：**
+
+```bash
+for p in 14540 14541 14542; do
+  ss -uln | grep -q "127.0.0.1:$p" && echo "✅ $p" || echo "❌ $p"
+done
+```
+
+### 第 6 步：起标定循环（★ 带单机试验批准）
+
+**★ 必须带 `--uav01-round2-approval`，否则标定只有 60 秒有效期，
+够不上落地守卫要求的 56 秒余量，LAND 必然失败。**
 
 ```bash
 PYTHONPATH="$REPO/simulation/px4_gazebo" \
-python3 simulation/px4_gazebo/scripts/calibration_loop.py \
-  --preserve-translation --duration 3 --interval 10
+python3 -B simulation/px4_gazebo/scripts/calibration_loop.py \
+  --preserve-translation \
+  --uav01-round2-approval /tmp/approval-uav01-round2.json
 ```
 
-**⚠️ 已知问题：这个循环在本版本几乎发布不成功（21 轮 0 次三机全成功）。**
-**但架次开始时如果标定恰好有效，能跑到第 5 步。**
+**期望日志：**
+```
+calibration_loop: ... duration=10.0s interval=120.0s run_id=...
+[HH:MM:SS] retry: published 1/3; accepted UAV-01@...
+calibration_loop: next capture in 5.0s      ← 失败的节点 5 秒重试
+```
 
 **⚠️ 坑：** 不要用 `nohup ... &` 在脚本里起它 —— 脚本退出时会把它杀掉。
 要么单独开一个终端跑，要么用 Python 的 `subprocess.Popen(..., start_new_session=True)` 托管。
@@ -535,11 +581,27 @@ python3 simulation/px4_gazebo/scripts/calibration_loop.py \
 for node in UAV-01 UAV-02 UAV-03; do
   curl -s "http://127.0.0.1:8765/api/preflight?node_id=$node" | \
     python3 -c "import json,sys; d=json.load(sys.stdin); gc=d.get('ground_context') or {}; \
-      print('$node', 'calib_ok' if gc.get('calibration_version') and gc.get('ground_reference') else 'not ready')"
+      print('$node', 'calib_ok' if gc.get('calibration_version') and not d.get('reason_codes') else 'not ready')"
 done
 ```
 
 **三个都 `calib_ok` 才能进下一步。**
+
+**通常要等 1~3 分钟。** 标定的残差门槛是 0.040 米，不是每次都能过；
+循环会自动每 5 秒重试，直到三台都成功。
+
+**确认 300 秒 TTL 真的生效了：**
+
+```bash
+curl -s http://127.0.0.1:8765/api/vehicle-snapshot | python3 -c "
+import json,sys
+d=json.load(sys.stdin)
+for v in d.get('vehicles') or []:
+    sp=v.get('spatial') or {}
+    print(v.get('id'), 'valid_for_ms=', sp.get('calibration_valid_for_ms'))
+"
+# 期望看到 299xxx（约 300 秒），不是 60000
+```
 
 ## 7.3 跑单机试验
 
@@ -573,15 +635,17 @@ curl -X POST -H "Content-Type: application/json" \
 python3 -m json.tool /tmp/execution.json | head -60
 ```
 
-**期望（本版本）：**
+**期望（`main = f6044e0`）：**
 ```
-result = "failed"
-failure_reason = "landing_entry_position_drift"
-aborted_at_step = "UAV-01-05-land"
-step_outcomes 前 4 条 result = "pass"，第 5 条 result = None
+result = "completed"
+failure_reason = null
+aborted_at_step = null
+step_outcomes 5 条，全部 result = "pass"
+耗时约 74~78 秒
 ```
 
-**这就是本版本的预期结果 —— 前 4 步过，第 5 步失败。**
+**这是实测通过的结果。** 如果第 5 步失败，先看 7.4 的 Gazebo 证据，
+再对照第 8 章常见问题。
 
 ## 7.4 独立 Gazebo 位姿观察（**必须做，否则无法判定"通过"**）
 
@@ -697,10 +761,165 @@ RTF 0.6~0.9 →  正常
 
 **这是已知问题（观察超时 25000 ms 没考虑 RTF）。**
 
-## 7.8 详细文档
+## 7.8 三机串行路线（UAV-01 → UAV-02 → UAV-03）
+
+**前面 7.2~7.5 是单机试验。这一节是三机串行。**
+
+**三机和单机的区别只有三处，其余步骤完全一样：**
+
+| 环节 | 单机 | 三机串行 |
+|---|---|---|
+| 批准文件 | `--uav01-round2` | `--three-serial-policy` |
+| 标定循环 | `--uav01-round2-approval <文件>` | `--three-serial-approval <文件>` |
+| Runtime 启动 | 加 `--sitl-single-vehicle-trial UAV-01` | **不加这个参数** |
+| 观察器 | `--uav01-round2` | `--three-serial-policy` |
+
+### 三机串行的启动顺序
+
+```bash
+export REPO=/mnt/d/2026UAVSwarm
+export MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA
+cd "$REPO"
+
+# ── 1. 起三机仿真（和单机一样）
+UAV_SIM_NO_AUTOCALIB=1 bash simulation/px4_gazebo/scripts/start_three_uav.sh \
+  --headless --config simulation/px4_gazebo/config/three_uav_mono_cam_sitl.json
+
+# ── 2. 导出三机串行批准（注意是 --three-serial-policy）
+mkdir -p /tmp/sitl3
+python3 -B simulation/px4_gazebo/scripts/verify_sitl_safety_approval.py \
+  --three-serial-policy --output /tmp/sitl3/approval-three-serial.json
+
+# 校验一下 SHA，必须正好是下面这个：
+sha256sum /tmp/sitl3/approval-three-serial.json
+# 期望：ecd10d93b9ab9eed56a0659305b663db985291f288c352991c1014c523935e36
+
+# ── 3. 拿 run_id
+RUN=$(python3 -c "import json;print(json.load(open('.runtime/px4_gazebo/harness_state.json'))['run_id'])")
+echo "run_id=$RUN"
+
+# ── 4. 起算法服务（用三机批准）
+cd "$REPO/algorithm_lab/mission_llm_poc"
+PYTHONPATH=src python3 -B -m uavswarm_llm_lab.sitl_three_stations_http \
+  --scene "$REPO/scenarios/simple_recon_v0_1/scene.json" \
+  --world "$REPO/scenarios/simple_recon_v0_1/worlds/simple_recon_v0_1.sdf" \
+  --safety-file /tmp/sitl3/approval-three-serial.json --port 18766
+cd "$REPO"
+
+# ── 5. 起 Runtime（★ 注意：不要加 --sitl-single-vehicle-trial）
+PYTHONPATH="$REPO/src" UAV_RUNTIME_TELEMETRY_ENABLED=1 \
+python3 -B -m uav_runtime.http.server \
+  --run-id "$RUN" \
+  --sitl-planner-url http://127.0.0.1:18766/api/algorithm/sitl-preview \
+  --sitl-safety-file /tmp/sitl3/approval-three-serial.json
+
+# ── 6. 起三机串行标定循环（★ 用 --three-serial-approval）
+PYTHONPATH="$REPO/simulation/px4_gazebo" \
+python3 -B simulation/px4_gazebo/scripts/calibration_loop.py \
+  --preserve-translation --three-serial-approval /tmp/sitl3/approval-three-serial.json
+
+# ── 7. 起观察器（★ 用 --three-serial-policy）
+PYTHONPATH="$REPO:$REPO/simulation" \
+python3 -B simulation/px4_gazebo/scripts/observe_sitl_gazebo_poses.py \
+  --repo "$REPO" --runtime-root "$REPO/.runtime/px4_gazebo" \
+  --run-id "$RUN" --three-serial-policy \
+  --output /tmp/gazebo-poses3.jsonl --duration 1200
+```
+
+### 三机串行跑任务
+
+```bash
+# 预览
+curl -sS -X POST http://127.0.0.1:8765/api/plans/preview \
+  -H 'Content-Type: application/json' \
+  -d '{"objective":"三机分区飞抵，悬停后返回并降落。"}' | python3 -m json.tool
+
+# 确认三件事：
+#   1. result = "ready"
+#   2. plan.steps 长度 = 15
+#   3. execution_authorized = false
+
+# 执行（把 <preview_id> 换成上面返回的）
+curl -sS -X POST http://127.0.0.1:8765/api/plans/execute \
+  -H 'Content-Type: application/json' \
+  -d '{"preview_id":"<preview_id>","operator_id":"operator-01","decision":"approve"}'
+```
+
+### 三机串行的验收标准
+
+| 项 | 期望 |
+|---|---|
+| 执行结果 | `result = completed`，15/15 步 |
+| 耗时 | 约 200~215 秒 |
+| 串行性 | 任意时刻最多一架 armed=True |
+| 每架落台误差 | ≤ 0.40 m |
+| 接地样本 | ≥ 3 帧，跨度 ≥ 0.5 秒 |
+| 标定 TTL | 三台都是 **299xxx ms**（不是 60000） |
+
+**怎么确认三机串行作用域真的生效了：**
+
+```bash
+# 1. 批准文件里的 scope
+python3 -c "import json;print(json.load(open('/tmp/sitl3/approval-three-serial.json'))['scope'])"
+# 期望：pinned_sitl_three_serial_trial_v1
+
+# 2. 批准文件里的 policy_provenance
+python3 -c "import json;print(json.load(open('/tmp/sitl3/approval-three-serial.json'))['policy_provenance'])"
+# 期望：{'policy_id': 'simple_recon_three_serial_v1', 'version': '1.0', 'basis_sha256': '27aaa547...'}
+
+# 3. Runtime 实际接受的 TTL
+curl -s http://127.0.0.1:8765/api/vehicle-snapshot | python3 -c "
+import json,sys
+for v in json.load(sys.stdin).get('vehicles') or []:
+    sp = v.get('spatial') or {}
+    print(v.get('id'), sp.get('calibration_valid_for_ms'))
+"
+# 期望：三台都是 299xxx
+```
+
+**如果 TTL 显示 `60000`，说明三机串行作用域没生效。**
+
+**内部作用域名是 `sitl_three_serial_v1`**（单机的叫 `sitl_uav01_round2`）。
+Runtime 通过批准文件的 `scope = pinned_sitl_three_serial_trial_v1` 自动识别，
+你不需要手工传作用域名。
+
+### 同一个 run 连飞两轮
+
+**第一轮结束后不用重启仿真**，直接再预览一次、再确认一次就行。
+
+```bash
+# 第二轮：重复"预览 → 确认 → 执行"
+```
+
+**原理：** 每架降落后 Runtime 会请求一次 AUTO_LOITER 并确认心跳，
+确认成功才允许下一架起飞；确认失败就保留落台证据但不启动下一架。
+
+### 三机串行的已知限制
+
+| 限制 | 说明 |
+|---|---|
+| **20% 丢包下会起飞失败** | 实测 `takeoff_rejected_or_timeout`，但飞机**实际起飞了**。这是当前已知问题，超时只说明"无法确认"，不说明"没起飞" |
+| 必须串行 | 同一时刻只允许一架在空中，这是批准文件里的执行策略 |
+| 标定残差门槛 0.040 m | 未放宽。实测合格率约 1/3 每轮，需要等 |
+
+**⚠️ 如果起飞报 `takeoff_rejected_or_timeout`，先查实际状态再决定下一步：**
+
+```bash
+curl -sS http://127.0.0.1:8765/api/telemetry/latest | python3 -m json.tool
+# 看 UAV-01 的 armed 和 altitude_m
+# 如果 armed=true 且在升高，说明实际已经起飞了 —— 立即发 LAND 而不是重试
+curl -sS -X POST http://127.0.0.1:8765/api/actions/land \
+  -H 'Content-Type: application/json' \
+  -d '{"node_id":"UAV-01","operator_id":"operator-01"}'
+```
+
+---
+
+## 7.9 详细文档
 
 - `docs/simulation/PX4_GAZEBO_3UAV_RUNBOOK_ZH-CN.md` —— 三机运行手册
-- `docs/simulation/SITL_THREE_STATIONS_APPROVAL_ZH-CN.md` —— 批准文件与单机试验
+- `docs/simulation/SITL_THREE_STATIONS_APPROVAL_ZH-CN.md` —— 批准文件与单机/三机试验
+- `docs/runtime_sitl_proposal_contract.md` —— Runtime 侧契约（含三机串行作用域）
 - `docs/TEST_OUTLINE_ZH-CN.md` —— 测试大纲
 
 ---
@@ -872,14 +1091,27 @@ lsof -i :5178
 
 | # | 资产 | 大小 | 在哪 |
 |---|---|---|---|
-| 1 | 整个仓库 | 约 130 MB（含 `.git`） | `git clone` 或直接拷目录 |
-| 2 | 模型 `Qwen3.5-4B-Q4_K_M.gguf` | 2.55 GB | 你下载后放的 `model/` |
-| 3 | `llama-server` 全套 | 约 1.1 GB | 你下载后解的 `engine/` |
+| 1 | 整个仓库（含 dist，不含 `.git`/`node_modules`） | **约 100 MB** | `git clone` 或直接拷目录 |
+| 2 | 模型 `Qwen3.5-4B-Q4_K_M.gguf` | **2,740,937,888 字节 ≈ 2.55 GiB** | 你下载后放的 `model/` |
+| 3 | `llama-server` 全套 | **约 1.1 GB** | 你下载后解的 `engine/` |
+
+**如果需要版本历史，`.git` 另有约 132 MB。**
+
+**只有要跑真飞仿真（第 7 章）才额外需要：**
+
+| # | 资产 | 说明 |
+|---|---|---|
+| 4 | `pymavlink >= 2.4.40` | `pip install pymavlink`，离线需带 wheel |
+| 5 | PX4-Autopilot @ `171f0f38` | 已编译，通常 `~/PX4-Autopilot`；**commit 必须匹配**否则批准校验失败 |
+| 6 | Gazebo `8.14.0` | 通常随 PX4 一起装 |
+| 7 | WSL2 + Ubuntu 22.04 + NVIDIA 驱动 | Windows 上跑 PX4 用 |
+
+**不带 4~7 也能跑路线 A（青岚市轻量仿真），只是不能真飞。**
 
 **⚠️ 关于三维构建产物：**
 
 ```
-frontend/swarm-console/simulation-3d/dist/     422 个文件，18.7 MB
+frontend/swarm-console/simulation-3d/dist/     422 个文件，20 MB
 ```
 
 **这个目录已经在 Git 仓库里了**（2026-12-05 起，提交 `ba3f924` 之后）。
@@ -899,13 +1131,15 @@ ls frontend/swarm-console/simulation-3d/dist/index.html
 
 ## D.2 不用带
 
-| 项 | 为什么 |
-|---|---|
-| `frontend/swarm-console/node_modules/` | 主控台是纯静态，不需要 |
-| `frontend/swarm-console/simulation-3d/node_modules/` | dist 已构建，不需要 |
-| `.git` 目录 | 只是历史，不带也能跑（但带了方便以后更新） |
-| 其他两个模型（0.8B / MiniCPM5-1B） | 只是对比实验用，演示不需要 |
-| PX4 / Gazebo | 路线 A 不需要 |
+| 项 | 体积 | 为什么 |
+|---|---|---|
+| `frontend/swarm-console/node_modules/` | — | 主控台是纯静态，不需要 |
+| `frontend/swarm-console/simulation-3d/node_modules/` | **253 MB** | dist 已构建，不需要 |
+| `patent_review_*`（3 个目录） | 45 MB | 专利评审材料，不属于产品代码 |
+| `audit/runtime.audit.jsonl` | — | 运行日志，运行时自己生成 |
+| `_ops/` 之类的工作区临时脚本 | — | 测试用，未跟踪 |
+| 其他两个模型（0.8B / MiniCPM5-1B） | — | 只是对比实验用，演示不需要 |
+| PX4 / Gazebo | — | 只跑路线 A 不需要 |
 
 ## D.3 拷完之后的工作目录长什么样
 
