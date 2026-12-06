@@ -6,8 +6,8 @@ Why this exists
 The 3D view refuses to draw a vehicle until it holds *fresh* public coordinate
 evidence: it must know how Gazebo's world coordinates and each PX4 instance's
 local origin relate.  That mapping is measured, not computed, and the published
-evidence normally carries a TTL of 60 s. The approved fixed-translation
-UAV-01 trial can use a dedicated 300 s window. Before this
+evidence normally carries a TTL of 60 s. The explicitly approved fixed-translation
+SITL trials can use a dedicated 300 s window. Before this
 script the operator had to remember to run ``sample_calibration.py`` again every
 minute; forgetting it made the aircraft disappear mid-demonstration, which looks
 like a software fault but is the documented safety behaviour.
@@ -381,7 +381,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--runtime", default="http://127.0.0.1:8765/api")
     parser.add_argument("--duration", type=float, default=10.0)
-    parser.add_argument("--interval", type=float, help="pause override (35 s ordinary, 120 s ready UAV-01 trial)")
+    parser.add_argument("--interval", type=float, help="pause override (35 s ordinary, 120 s ready approved trial)")
     parser.add_argument(
         "--once",
         action="store_true",
@@ -391,9 +391,14 @@ def main(argv: list[str] | None = None) -> int:
         "--preserve-translation", action="store_true",
         help="Recheck each accepted translation against new poses before renewing it for this run.",
     )
-    parser.add_argument(
+    approvals = parser.add_mutually_exclusive_group()
+    approvals.add_argument(
         "--uav01-round2-approval", type=Path,
         help="Use the verified UAV-01-only approval and scoped fixed-translation TTL.",
+    )
+    approvals.add_argument(
+        "--three-serial-approval", type=Path,
+        help="Use the generated three-vehicle serial policy and scoped fixed-translation TTL.",
     )
     parser.add_argument("--state", type=Path, default=STATE_PATH)
     parser.add_argument("--pid-file", type=Path, default=PID_PATH)
@@ -412,11 +417,12 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--interval must be >= 0")
     if args.once and args.preserve_translation:
         parser.error("--preserve-translation requires a continuous managed run")
-    if args.uav01_round2_approval and not args.preserve_translation:
-        parser.error("--uav01-round2-approval requires --preserve-translation")
+    args.trial_approval = args.uav01_round2_approval or args.three_serial_approval
+    if args.trial_approval and not args.preserve_translation:
+        parser.error("trial approval requires --preserve-translation")
     args.default_interval = args.interval is None
     if args.default_interval:
-        args.interval = TRIAL_INTERVAL_S if args.uav01_round2_approval else DEFAULT_INTERVAL_S
+        args.interval = TRIAL_INTERVAL_S if args.trial_approval else DEFAULT_INTERVAL_S
 
     run_id = state_run_id(args.state)
     if run_id is None and not args.once:
@@ -476,10 +482,11 @@ def main(argv: list[str] | None = None) -> int:
 def _run(args: argparse.Namespace, config: Path, run_id: str | None) -> int:
     preserved = {} if args.preserve_translation else None
     trial = None
-    if args.uav01_round2_approval:
+    if args.trial_approval:
         assert run_id and preserved is not None
         try:
-            trial = TrialCalibration(args.uav01_round2_approval, config, args.state, run_id, args.runtime)
+            trial = TrialCalibration(args.trial_approval, config, args.state, run_id, args.runtime,
+                                     three_serial_policy=args.three_serial_approval is not None)
         except (OSError, RuntimeError, ValueError, KeyError) as exc:
             print(f"calibration_loop: trial calibration refused ({exc})", file=sys.stderr)
             return 2

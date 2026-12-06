@@ -115,7 +115,8 @@ def record(args):
     state_path = runtime_root / harness.STATE_FILENAME
     state = read_bound_state(state_path, harness.read_state, args.run_id)
     run_id = state["run_id"]
-    approved_bytes = verify(repo, revision=args.approval_revision, uav01_round2=args.uav01_round2)
+    approved_bytes = verify(repo, revision=args.approval_revision, uav01_round2=args.uav01_round2,
+                            three_serial_policy=args.three_serial_policy)
     approval = json.loads(approved_bytes)
     review_info = approval["validation"]
     raw = _pinned_bytes(repo / FIXTURES / review_info["geometry_review_path"], review_info["geometry_review_sha256"])
@@ -211,6 +212,7 @@ def record(args):
               "scene_id": review["scene_id"], "map_version": review["map_version"], "world_sha256": review["world_sha256"],
               "review_sha256": hashlib.sha256(raw).hexdigest(),
               "simulation_approval_sha256": hashlib.sha256(approved_bytes).hexdigest(),
+              "safety_evidence_id": approval["evidence_id"],
               "harness_state_path": str(state_path), "gazebo_transport": transport,
               "gazebo_server_pids": [row["pid"] for row in state["gazebo_processes"]],
               "topic": topic, "gazebo_version": state["gazebo_version"],
@@ -263,6 +265,7 @@ def main():
     release = parser.add_mutually_exclusive_group()
     release.add_argument("--approval-revision", type=int, choices=(1, 2), default=2)
     release.add_argument("--uav01-round2", action="store_true", help="bind evidence to the separate UAV-01 trial approval")
+    release.add_argument("--three-serial-policy", action="store_true", help="bind evidence to the derived serial trial")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--duration", type=float, default=300)
     args = parser.parse_args()

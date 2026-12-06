@@ -1,4 +1,4 @@
-"""Scope long-lived fixed translations to the approved UAV-01 SITL trial."""
+"""Scope long-lived fixed translations to the selected approved SITL trial."""
 from __future__ import annotations
 
 import hashlib
@@ -15,7 +15,9 @@ from calibration import FIXED_TRANSLATION_MAX_ERROR_M, read_origin_context
 from evidence import timestamp_seconds
 from gazebo_evidence import capture_poses, server_identity
 from ground_reference import from_managed_world
-from runtime_evidence import TRIAL_CALIBRATION_SCOPE, TRIAL_CALIBRATION_TTL_MS, loopback_api_base, publish
+from runtime_evidence import (
+    THREE_SERIAL_CALIBRATION_SCOPE, TRIAL_CALIBRATION_SCOPE, TRIAL_CALIBRATION_TTL_MS, loopback_api_base, publish,
+)
 
 try:
     from .observe_sitl_gazebo_poses import TRANSPORT_ENV, transport_environment
@@ -51,11 +53,16 @@ def _px4_identity_change(vehicle: dict, anchor: dict) -> str | None:
 class TrialCalibration:
     """Pin the approval and retire each anchor after an observed identity change."""
 
-    def __init__(self, approval_file: Path, config: Path, state_path: Path, run_id: str, runtime_base: str):
+    def __init__(
+        self, approval_file: Path, config: Path, state_path: Path, run_id: str, runtime_base: str,
+        *, three_serial_policy: bool = False,
+    ):
         self.approval_file = approval_file.resolve(strict=True)
-        raw = verify(revision=2, uav01_round2=True, exported_file=self.approval_file)
+        raw = verify(revision=2, uav01_round2=not three_serial_policy, three_serial_policy=three_serial_policy,
+                     exported_file=self.approval_file)
         self.approval = json.loads(raw)
         self.approval_sha256 = hashlib.sha256(raw).hexdigest()
+        self.calibration_scope = THREE_SERIAL_CALIBRATION_SCOPE if three_serial_policy else TRIAL_CALIBRATION_SCOPE
         self.run_id = run_id
         self.runtime_base = loopback_api_base(runtime_base)
         self.state_path = state_path.resolve()
@@ -71,12 +78,17 @@ class TrialCalibration:
             raise ValueError("trial_calibration_run_changed")
         environment = self.approval["environment"]
         self.ground = from_managed_world(self.manifest, state)
-        if (state.get("manifest_path") != str(self.manifest_path)
-                or state.get("px4_commit") != environment["px4_commit"]
-                or state.get("gazebo_version") != environment["gazebo_sim_version"]
-                or any(self.ground.get(key) != self.approval[key] for key in
-                       ("scene_id", "map_version", "world_sha256", "world_sha256_scheme"))):
-            raise ValueError("trial_calibration_approval_world_mismatch")
+        version_binding = {
+            "manifest_path": str(self.manifest_path),
+            "px4_commit": environment["px4_commit"],
+            "gazebo_version": environment["gazebo_sim_version"],
+            **{key: self.approval[key] for key in ("scene_id", "map_version", "world_sha256", "world_sha256_scheme")},
+        }
+        observed = {**state, **self.ground}
+        for key, expected in version_binding.items():
+            if observed.get(key) != expected:
+                raise ValueError(f"trial_calibration_approval_world_mismatch:{key}:"
+                                 f"expected={expected},observed={observed.get(key)},px4_dir={state.get('px4_dir')}")
         self.gazebo_processes = state["gazebo_processes"]
         if not server_identity(state)["process_identity_valid"]:
             raise ValueError("trial_calibration_gazebo_identity_invalid")
@@ -108,7 +120,7 @@ class TrialCalibration:
                 or fixed["world_sha256"] != self.ground["world_sha256"]
                 or not 0 <= fixed["maximum_error_m"] <= FIXED_TRANSLATION_MAX_ERROR_M):
             raise ValueError("trial_calibration_fixed_translation_unverified")
-        authorization = {"scope": TRIAL_CALIBRATION_SCOPE, "approval_sha256": self.approval_sha256}
+        authorization = {"scope": self.calibration_scope, "approval_sha256": self.approval_sha256}
         return {**row, "valid_for_ms": TRIAL_CALIBRATION_TTL_MS,
                 "evidence": {**details, "fixed_translation": {**fixed, "authorization": authorization}}}
 

@@ -153,13 +153,69 @@ python3 -B simulation/px4_gazebo/scripts/calibration_loop.py \
 
 `invalid_capture` 保留原始判定、失败原因和文件 SHA-256。对其截取的架次窗口另有诊断记录，附原文件引用、run、plan、绝对起止时间、采样数和最大间隔、落台范围、筛选方式及用途。切片可定位断档发生在架次哪一阶段，也可提供带限定条件的独立测量，整份捕获的状态和验收结论由原证据保留。
 
-### 三机新版批准的签发前置条件
+### 三机正式验收与后续批准的前置条件
 
-当前第二轮批准仅供 UAV-01 单机试验。签发三机新版批准前，由仿真与 Runtime 一起核对以下事项。
+第二轮批准仅供 UAV-01 单机试验。下文串行策略为三机补齐证据提供试验入口。扩大正式批准范围前，由仿真与 Runtime 一起核对以下事项。
 
 1. Runtime 明确支持三机版批准及其生效范围。逐架核对同一世界、路径、台位、最新停稳位置/速度、模式恢复后的 LAND 派发前复核，以及从各自起飞到落台的标定连续性和结案证据。校验需要覆盖身份变化、过期、预算不足、队友不在台或未上锁，以及前一架未完成时的拒绝。
 2. 仿真用正式候选和各机实际机型复核起降和全航段。逐机保留返台、下降、独立落台及另外两机停泊的证据，尤其补齐 UAV-02/03。每机最大标定残差 `0.040 m`、落台三维误差 `0.40 m` 与当前 `7.0 m` 最小中心距作为同一份净距复核依据。
-3. 三机范围须具备自身的标定续期与下降预算验证。当前单机的长 TTL 标记和按同一版本继续下降的例外仅适用于该单机批准。真正的三机 L4 另按同一运行记录逐架执行、落地上锁、独立位姿及最小机间距。
+3. 三机范围须具备自身的标定续期与下降预算验证。每架使用同一安全配置下的各自标定连续区间。三机 L4 按同一运行记录逐架执行、落地上锁、独立位姿及最小机间距。
+
+## 三机串行验证策略 v1
+
+`simple_recon_three_serial_v1` 从已经复核的 v2 世界、机型和候选路线确定性生成，同一个复核版本可反复用于新 run。工具校验源文件和世界的摘要并重算三条路径的净距。每次启动由 Harness、标定发布器和观察器从当前 run 读取实测身份和版本。策略允许相机版多旋翼三台串行执行。各机最后返台 GOTO 停稳半径为 0.15 m，持续 2 秒，水平和垂直速度上限分别为 0.15 和 0.10 m/s。LAND 入口水平和三维阈值均为 0.30 m，结束仍需实测落地上锁及台心三维误差 ≤ 0.40 m。最小机间距沿用 7.0 m。该策略用于当前场景的三机试验。
+
+### 启动和预览
+
+在具备仿真与 Runtime 三机策略支持的同一 checkout 根目录、同一 WSL 发行版和用户下运行。核对仿真端口与 Runtime 端口的归属，在空闲端口启动新 run。对本机已核验 PX4 checkout 设置绝对 `PX4_AUTOPILOT_DIR`。运行中版本与策略不符时，错误会带出字段、期望版本、实际版本及 PX4 目录。切换 Linux 用户可能改变默认目录，应核对实际 checkout。
+
+```bash
+repo="$(pwd -P)"
+evidence_dir="$(mktemp -d -t simple-recon-serial.XXXXXX)"
+export UAV_SIM_RUNTIME_ROOT="$evidence_dir/px4_gazebo"
+export GZ_PARTITION="simple-recon-serial-${evidence_dir##*/}"
+approval_file="$evidence_dir/three-serial-approval.json"
+verify=simulation/px4_gazebo/scripts/verify_sitl_safety_approval.py
+python3 -B "$verify" --three-serial-policy --output "$approval_file" &&
+  python3 -B "$verify" --three-serial-policy --verify-file "$approval_file" &&
+  UAV_SIM_NO_AUTOCALIB=1 bash simulation/px4_gazebo/scripts/start_three_uav.sh \
+    --headless --config simulation/px4_gazebo/config/three_uav_mono_cam_sitl.json
+```
+
+派发合同中携带 `policy_provenance` 与批准摘要 `edba49d8cb99337e424be08c05480b231ac38711aed62fda2033837941eb0f8d`。三机的长 TTL 是独立范围，`evidence.fixed_translation.authorization.scope` 为 `sitl_three_serial_v1`。程序同时校验当次 run、来源、几何和残差，沿用 300 秒上限、固定平移最大残差 0.040 m 及 LAND 的 56 秒剩余预算。Runtime 对三机逐架维护从起飞到结案的连续标定，确认后一架起飞前其他飞机仍在台且落地上锁。
+
+以下三项分别在同一配置的终端运行。两个服务使用同一份 `approval_file`。Runtime 启动完整三机模式。
+
+```bash
+PYTHONPATH="$repo/algorithm_lab/mission_llm_poc/src" python3 -B -m uavswarm_llm_lab.sitl_three_stations_http \
+  --scene "$repo/scenarios/simple_recon_v0_1/scene.json" \
+  --world "$repo/scenarios/simple_recon_v0_1/worlds/simple_recon_v0_1.sdf" \
+  --safety-file "$approval_file"
+```
+
+```bash
+run_id="$(python3 -B -c 'from simulation.px4_gazebo.harness import read_state; print(read_state()["run_id"])')"
+export UAV_RUNTIME_VEHICLE_CONFIG="$repo/config/vehicles.sitl.json"
+UAV_RUNTIME_DEMO_ENABLED=0 UAV_RUNTIME_LOCAL_MODEL_ENABLED=0 UAV_RUNTIME_TELEMETRY_ENABLED=1 \
+  PYTHONPATH="$repo/src" python3 -B -m uav_runtime.http.server \
+  --vehicle-config "$UAV_RUNTIME_VEHICLE_CONFIG" --run-id "$run_id" \
+  --sitl-planner-url http://127.0.0.1:18766/api/algorithm/sitl-preview \
+  --sitl-safety-file "$approval_file"
+```
+
+```bash
+python3 -B simulation/px4_gazebo/scripts/calibration_loop.py \
+  --preserve-translation --three-serial-approval "$approval_file" --duration 3
+```
+
+先等同 run 的集成健康和三台标定可用，再在另一终端记录独立位姿。各终端沿用同一 `repo`、`evidence_dir`、`approval_file`、`UAV_SIM_RUNTIME_ROOT` 和 `GZ_PARTITION`。
+
+```bash
+python3 -B simulation/px4_gazebo/scripts/observe_sitl_gazebo_poses.py \
+  --three-serial-policy --output "$evidence_dir/gazebo-poses.jsonl" --duration 420
+```
+
+观察器收到首条 `poses` 后，在主控台用「三机分区飞抵，悬停后返回并降落。」预览。核对同一 run、批准摘要、三机分工和 15 个有序步骤，预览应显示 `execution_authorized=false`。由操作者对这次预览确认一次。依次收集各机返台、派发前检查、落台上锁、三维轨迹及三机最小净距。任一环节失败以该 run 的实际回执和独立位姿归档。该入口的验收仍以现场 SIM 结果为准。
 
 ### 单独预检观察器
 

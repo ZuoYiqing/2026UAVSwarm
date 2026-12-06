@@ -12,10 +12,11 @@ from simulation.px4_gazebo.scripts import trial_calibration as trial
 from simulation.px4_gazebo.scripts.verify_sitl_safety_approval import verify
 
 
-@pytest.fixture
-def policy(monkeypatch, tmp_path):
+@pytest.fixture(params=[False, True], ids=["uav01", "three-serial"])
+def policy(monkeypatch, tmp_path, request):
     approval = tmp_path / "approval.json"
-    approval.write_bytes(verify(revision=2, uav01_round2=True))
+    three_serial = request.param
+    approval.write_bytes(verify(revision=2, uav01_round2=not three_serial, three_serial_policy=three_serial))
     document = json.loads(approval.read_bytes())
     ground = {key: document[key] for key in ("scene_id", "map_version", "world_sha256", "world_sha256_scheme")}
     state_path = tmp_path / "harness_state.json"
@@ -31,7 +32,10 @@ def policy(monkeypatch, tmp_path):
     monkeypatch.setattr(trial, "_pinned_bytes", lambda *_args, **_kwargs: b"")
     for name in trial.TRANSPORT_ENV:
         monkeypatch.delenv(name, raising=False)
-    return trial.TrialCalibration(approval, trial.CAMERA_CONFIG, state_path, state["run_id"], "http://localhost/api")
+    return trial.TrialCalibration(
+        approval, trial.CAMERA_CONFIG, state_path, state["run_id"], "http://localhost/api",
+        three_serial_policy=three_serial,
+    )
 
 
 def anchor(policy, i, *, age_s=3):
@@ -51,7 +55,9 @@ def test_only_verified_fixed_translation_gets_trial_scope(policy):
     extended = policy.scoped_evidence(raw)
     assert extended["valid_for_ms"] == 300000
     assert extended["evidence"]["fixed_translation"]["authorization"] == {
-        "scope": "sitl_uav01_round2", "approval_sha256": policy.approval_sha256,
+        "scope": ("sitl_three_serial_v1" if "single_vehicle_trial_node_id" not in policy.approval["live_conditions"]
+                  else "sitl_uav01_round2"),
+        "approval_sha256": policy.approval_sha256,
     }
     raw["evidence"]["fixed_translation"]["maximum_error_m"] = 0.041
     with pytest.raises(ValueError, match="fixed_translation_unverified"):
@@ -143,3 +149,13 @@ def test_confirmed_process_exit_is_distinct_from_failed_probe(policy, monkeypatc
 
     monkeypatch.setattr(trial, "read_origin_context", fail)
     assert trial._px4_identity_change({}, anchor(policy, 1)) == "calibration_process_changed"
+
+
+def test_px4_checkout_mismatch_reports_field_observed_commit_and_path(policy, monkeypatch):
+    actual = dict(trial.harness.read_state(policy.state_path), px4_commit="16757e01", px4_dir="/root/PX4-Autopilot")
+    monkeypatch.setattr(trial.harness, "read_state", lambda _path: actual)
+    with pytest.raises(ValueError, match=r"px4_commit:expected=.*observed=16757e01,px4_dir=/root/PX4-Autopilot"):
+        trial.TrialCalibration(
+            policy.approval_file, trial.CAMERA_CONFIG, policy.state_path, policy.run_id, policy.runtime_base,
+            three_serial_policy=policy.calibration_scope == "sitl_three_serial_v1",
+        )

@@ -26,6 +26,8 @@ UAV01_ROUND2_APPROVAL = (
     "simulation-safety-approval-uav01-round2.json",
     "1b2def89288e080c451e421f148e3023eb3cee1993d47fabe85a433b40e75f82",
 )
+THREE_SERIAL_POLICY_SCOPE = "pinned_sitl_three_serial_trial_v1"
+THREE_SERIAL_POLICY_ID = "simple_recon_three_serial_v1"
 RETURN_STABILITY_V2 = {
     "arrival_tolerance_m": 0.30,
     "hold_s": 2.0,
@@ -77,15 +79,40 @@ def _footprint_distance(start: Point, end: Point, bounds: Bounds) -> float:
     return best
 
 
-def _check_routes(approval: dict, review: dict, candidate: dict, *, uav01_round2: bool = False) -> None:
+def _three_serial_approval(basis: dict) -> dict:
+    """Derive the execution envelope of the reviewed serial three-station policy."""
+    approval = deepcopy(basis)
+    approval["scope"] = THREE_SERIAL_POLICY_SCOPE
+    approval["evidence_id"] = f"{basis['evidence_id']}-three-serial-v1"
+    approval["policy_provenance"] = {
+        "policy_id": THREE_SERIAL_POLICY_ID, "version": "1.0", "basis_sha256": APPROVALS[2][1],
+    }
+    limits = approval["live_conditions"]
+    limits.pop("single_vehicle_trial_node_id")
+    limits["landing_entry_max_return_3d_error_m"] = 0.30
+    limits["execution_policy"] = (
+        "Isolated SITL serial three-vehicle trial. Human confirmation of the exact Runtime preview. "
+        "Only one aircraft may fly at a time. Require its landing and disarm proof before the next launch."
+    )
+    for route in approval["routes"]:
+        route["steps"][-2]["params"]["arrival_tolerance_m"] = 0.15
+    return approval
+
+
+def _check_routes(
+    approval: dict, review: dict, candidate: dict, *, uav01_round2: bool = False, three_serial_policy: bool = False,
+) -> None:
     routes = approval["routes"]
     limits = approval["live_conditions"]
     check_stability = approval.get("approval_revision", 1) == 2
-    if check_stability and limits["single_vehicle_trial_node_id"] != routes[0]["node_id"]:
+    if check_stability and not three_serial_policy and limits.get("single_vehicle_trial_node_id") != routes[0]["node_id"]:
         raise ValueError("approved_single_vehicle_trial_not_first_sortie")
     if uav01_round2 and (limits.get("single_vehicle_trial_node_id") != "UAV-01"
                           or limits.get("landing_entry_max_return_3d_error_m") != 0.30):
         raise ValueError("approved_uav01_round2_entry_outside_review")
+    if three_serial_policy and ("single_vehicle_trial_node_id" in limits
+                                or limits.get("landing_entry_max_return_3d_error_m") != 0.30):
+        raise ValueError("approved_three_serial_entry_outside_review")
     geometry_routes = deepcopy(routes)
     for route in geometry_routes:
         entry_tolerance = route.pop("landing_tolerance_m")
@@ -93,7 +120,7 @@ def _check_routes(approval: dict, review: dict, candidate: dict, *, uav01_round2
             return_params = route["steps"][-2]["params"]
             stability = {field: return_params.pop(field, None) for field in RETURN_STABILITY_V2}
             expected_stability = dict(RETURN_STABILITY_V2)
-            if uav01_round2 and route["node_id"] == "UAV-01":
+            if three_serial_policy or (uav01_round2 and route["node_id"] == "UAV-01"):
                 expected_stability["arrival_tolerance_m"] = 0.15
             if (stability != expected_stability or entry_tolerance != 0.30
                     or limits["landing_entry_max_horizontal_error_m"] != 0.30
@@ -146,13 +173,23 @@ def _check_routes(approval: dict, review: dict, candidate: dict, *, uav01_round2
 
 def verify(
     repo: Path = REPO_ROOT, *, revision: int = 1, exported_file: Path | None = None, uav01_round2: bool = False,
+    three_serial_policy: bool = False,
 ) -> bytes:
     fixtures = repo / FIXTURES
-    if uav01_round2 and revision != 2:
-        raise ValueError("uav01_round2_requires_revision_2")
+    if (uav01_round2 or three_serial_policy) and revision != 2:
+        raise ValueError("trial_approval_requires_revision_2")
+    if uav01_round2 and three_serial_policy:
+        raise ValueError("trial_approval_scope_ambiguous")
     file_name, digest = UAV01_ROUND2_APPROVAL if uav01_round2 else APPROVALS[revision]
-    raw = _pinned_bytes(exported_file or fixtures / file_name, digest, checkout=exported_file is None)
-    approval = json.loads(raw)
+    if three_serial_policy:
+        basis = json.loads(_pinned_bytes(fixtures / file_name, digest))
+        approval = _three_serial_approval(basis)
+        raw = (json.dumps(approval, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        if exported_file is not None:
+            _pinned_bytes(exported_file, sha256(raw).hexdigest(), checkout=False)
+    else:
+        raw = _pinned_bytes(exported_file or fixtures / file_name, digest, checkout=exported_file is None)
+        approval = json.loads(raw)
     if approval.get("approval_revision", 1) != revision:
         raise ValueError("approved_revision_mismatch")
     validation = approval["validation"]
@@ -169,7 +206,7 @@ def verify(
                                  for key in ("candidate_id", "scene_id", "map_version", "coordinate_frame", "world_sha256"))
             or validation["geometry_review_evidence_id"] != review["evidence_id"]):
         raise ValueError("approved_geometry_identity_mismatch")
-    _check_routes(approval, review, candidate, uav01_round2=uav01_round2)
+    _check_routes(approval, review, candidate, uav01_round2=uav01_round2, three_serial_policy=three_serial_policy)
     return raw
 
 
@@ -191,13 +228,15 @@ def main(argv: list[str] | None = None) -> int:
     release = parser.add_mutually_exclusive_group()
     release.add_argument("--revision", type=int, choices=tuple(APPROVALS), default=1)
     release.add_argument("--uav01-round2", action="store_true", help="select the separate UAV-01 trial approval")
+    release.add_argument("--three-serial-policy", action="store_true", help="derive the reviewed serial SITL envelope")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--output", type=Path, help="write the exact approved bytes to a new local file")
     mode.add_argument("--verify-file", type=Path, help="check a previously exported file byte for byte")
     args = parser.parse_args(argv)
     try:
-        revision = 2 if args.uav01_round2 else args.revision
-        content = verify(revision=revision, exported_file=args.verify_file, uav01_round2=args.uav01_round2)
+        revision = 2 if (args.uav01_round2 or args.three_serial_policy) else args.revision
+        content = verify(revision=revision, exported_file=args.verify_file, uav01_round2=args.uav01_round2,
+                         three_serial_policy=args.three_serial_policy)
         if args.output is not None:
             _export(args.output, content)
             print(args.output.resolve())
