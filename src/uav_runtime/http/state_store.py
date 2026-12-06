@@ -42,19 +42,25 @@ _SIMULATION_CALIBRATION_SOURCES = {
     "gazebo_pose_and_px4_local_position", "gazebo_pose_and_px4_uorb_vehicle_local_position",
 }
 
-# 坐标标定证据的 TTL 上限（毫秒）。
-#
-# 2026-12-06 从 60000 提高到 300000。原因：
-#   * LAND 前守卫要求剩余标定 ≥ LAND_MINIMUM_CALIBRATION_MS（56000 ms），
-#     旧上限 60000 只剩 4 秒余量，一次慢轮次就会把架次判成
-#     ground_reference_unavailable。
-#   * 标定的安全边界不靠这个 TTL，而靠 local_origin_id（PX4 原点 + reset
-#     counter + 进程身份 + Gazebo model_id 的哈希）：身份一变立即失效。
-#     TTL 只兜住"标定本身很旧"这一种情况。
-#   * 两个世界在各自生命周期内不变，静止测得的平移量不会漂移，
-#     因此对齐一次就长期成立；续期只需定期再确认。
-# 这不是"放宽到任意值" —— 发布端必须在此上限内声明自己的 valid_for_ms。
-_MAX_CALIBRATION_TTL_MS = 300000
+_MAX_CALIBRATION_TTL_MS = 60000
+_TRIAL_CALIBRATION_TTL_MS = 300000
+_TRIAL_CALIBRATION_SCOPE = "sitl_uav01_round2"
+_ORIGIN_KEYS = ("ref_timestamp", "ref_lat", "ref_lon", "ref_alt", "xy_reset_counter", "z_reset_counter")
+
+
+@dataclass(frozen=True)
+class SitlTrialCalibrationScope:
+    run_id: str
+    scene_id: str
+    map_version: str
+    world_sha256: str
+    approval_sha256: str
+
+
+@dataclass(frozen=True)
+class _CalibrationRevocation:
+    source_time: float
+    origin_ids: frozenset[str]
 
 
 @dataclass(frozen=True)
@@ -191,6 +197,9 @@ class RuntimeStateStore:
         self._retired_simulation_runs: set[str] = set()
         self._ground_reference_binding: dict[str, Any] | None = None
         self._coordinate_calibrations: dict[str, dict[str, Any]] = {}
+        self._trial_calibration_scope: SitlTrialCalibrationScope | None = None
+        self._trial_calibration_sessions: dict[str, tuple[Any, float | None]] = {}
+        self._calibration_revocations: dict[str, _CalibrationRevocation] = {}
         self._calibration_validity: dict[str, _CalibrationValidity] = {}
         self._calibration_segment_id = 0
         self._calibration_geometry_generation = 0
@@ -614,6 +623,8 @@ class RuntimeStateStore:
                     if self._active_simulation_run is not None:
                         self._retired_simulation_runs.add(self._active_simulation_run)
                     self._active_simulation_run = run_id
+                    self._calibration_revocations.clear()
+                    self._trial_calibration_sessions.clear()
                     self._coordinate_calibrations = {
                         node: row for node, row in self._coordinate_calibrations.items()
                         if _calibration_run_id(row) == run_id
@@ -634,17 +645,21 @@ class RuntimeStateStore:
             )
         return copy.deepcopy(normalized)
 
-    def _fresh_source_time(self, evidence: dict[str, Any], *, now: float | None = None) -> float | None:
+    @staticmethod
+    def _source_time(evidence: dict[str, Any]) -> float | None:
         try:
             source = datetime.fromisoformat(evidence["source_timestamp"].replace("Z", "+00:00"))
-            if source.tzinfo is not None:
-                sampled_at = source.timestamp()
-                age_ms = ((self._clock() if now is None else now) - sampled_at) * 1000
-                if -100 <= age_ms <= evidence["valid_for_ms"]:
-                    return sampled_at
-        except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
-            pass
-        return None
+            return source.timestamp() if source.tzinfo is not None else None
+        except (KeyError, TypeError, ValueError, OverflowError, AttributeError, OSError):
+            return None
+
+    def _fresh_source_time(self, evidence: dict[str, Any], *, now: float | None = None) -> float | None:
+        sampled_at = self._source_time(evidence)
+        ttl = evidence.get("valid_for_ms")
+        if sampled_at is None or type(ttl) not in (int, float):
+            return None
+        age_ms = ((self._clock() if now is None else now) - sampled_at) * 1000
+        return sampled_at if -100 <= age_ms <= ttl else None
 
     def _source_fresh(self, evidence: dict[str, Any]) -> bool:
         return self._fresh_source_time(evidence) is not None
@@ -720,6 +735,79 @@ class RuntimeStateStore:
                                    if isinstance(model, dict) and model.get("status") == "ready"],
         })
 
+    def configure_trial_calibration(self, scope: SitlTrialCalibrationScope) -> None:
+        """Called only by the locally configured, approved single-vehicle Runtime at startup."""
+        with self._lock:
+            if self._trial_calibration_scope is not None and self._trial_calibration_scope != scope:
+                raise ValueError("trial_calibration_scope_already_configured")
+            self._trial_calibration_scope = scope
+
+    def _trial_calibration_limit(self, row: dict[str, Any]) -> int:
+        scope = self._trial_calibration_scope
+        if (scope is None or self._active_simulation_run != scope.run_id or _calibration_run_id(row) != scope.run_id
+                or row.get("scene_id") != scope.scene_id or row.get("map_version") != scope.map_version
+                or row.get("node_id") not in ("UAV-01", "UAV-02", "UAV-03")
+                or row.get("status") != "calibrated" or row.get("transform_version") != "ned-translation-1"
+                or row.get("evidence_source") != "gazebo_pose_and_px4_uorb_vehicle_local_position"
+                or type(row.get("session_position_epoch")) is not int):
+            return _MAX_CALIBRATION_TTL_MS
+        binding = self._ground_reference_binding
+        if (binding is None or binding["run_id"] != scope.run_id or binding["world_sha256"] != scope.world_sha256
+                or binding["scene_id"] != scope.scene_id or binding["map_version"] != scope.map_version
+                or row["node_id"] not in binding["validated_node_ids"]):
+            return _MAX_CALIBRATION_TTL_MS
+        context = row["context"]
+        origin, process = context.get("origin"), context.get("process_identity")
+        if (not isinstance(origin, dict) or not isinstance(process, dict) or not process
+                or type(context.get("model_id")) is not int
+                or any(type(origin.get(key)) not in (int, float) or not math.isfinite(origin[key])
+                       for key in _ORIGIN_KEYS) or origin["ref_timestamp"] <= 0):
+            return _MAX_CALIBRATION_TTL_MS
+        evidence = row.get("evidence")
+        fixed = evidence.get("fixed_translation") if isinstance(evidence, dict) else None
+        if (not isinstance(fixed, dict) or fixed.get("world_sha256") != scope.world_sha256
+                or fixed.get("authorization") != {"scope": _TRIAL_CALIBRATION_SCOPE,
+                                                  "approval_sha256": scope.approval_sha256}):
+            return _MAX_CALIBRATION_TTL_MS
+        error, limit = fixed.get("maximum_error_m"), fixed.get("maximum_allowed_error_m")
+        return (_TRIAL_CALIBRATION_TTL_MS if type(error) in (int, float) and type(limit) in (int, float)
+                and 0 <= error <= limit <= 0.040 else _MAX_CALIBRATION_TTL_MS)
+
+    def _notice_trial_calibration_session(self, node: str, session: Any) -> float | None:
+        scope = self._trial_calibration_scope
+        if scope is None or self._active_simulation_run != scope.run_id:
+            return None
+        old = self._trial_calibration_sessions.get(node)
+        if old is None:
+            self._trial_calibration_sessions[node] = (session, None)
+            return None
+        if old[0] is session:
+            return old[1]
+        cutoff = self._clock()
+        self._trial_calibration_sessions[node] = (session, cutoff)
+        self._coordinate_calibrations.pop(node, None)
+        self._calibration_validity.pop(node, None)
+        return cutoff
+
+    def _apply_calibration_revocation(self, node: str, row: dict[str, Any], previous: dict[str, Any] | None,
+                                      source: float | None) -> None:
+        if (row["status"] != "unavailable" or row.get("valid") is not False
+                or row.get("revocation_reason") not in {"calibration_origin_changed", "calibration_process_changed",
+                                                        "calibration_model_changed", "calibration_world_changed"}
+                or previous is None or _calibration_run_id(previous) != self._active_simulation_run
+                or not self._active_simulation_run or source is None or not isinstance(row.get("local_origin_id"), str)
+                or row.get("context") != previous.get("context")
+                or row.get("local_origin_id") != previous.get("local_origin_id")
+                or row.get("evidence_source") != previous.get("evidence_source")):
+            raise ValueError("coordinate_calibration_revocation_mismatch")
+        previous_source = self._source_time(previous)
+        old = self._calibration_revocations.get(node)
+        if ((previous_source is not None and source <= previous_source)
+                or (old is not None and source <= old.source_time)):
+            raise ValueError("coordinate_calibration_revocation_outdated")
+        origin_ids = old.origin_ids if old is not None else frozenset()
+        self._calibration_revocations[node] = _CalibrationRevocation(source, origin_ids | {row["local_origin_id"]})
+
     def update_coordinate_calibration(self, evidence: dict[str, Any]) -> dict[str, Any]:
         """Accept an explicit local-to-scene translation; yaw is never used as an axis transform."""
         node_id = str(evidence.get("node_id") or "")
@@ -773,14 +861,25 @@ class RuntimeStateStore:
             "contract_version": "1.0",
             "status": "calibrated" if usable else "unavailable",
             "axis_alignment": axis_alignment,
-            "valid_for_ms": max(100, min(int(evidence["valid_for_ms"]), _MAX_CALIBRATION_TTL_MS)),
             "received_monotonic": self._monotonic(),
         })
         session = self.vehicle_registry.get_vehicle(node_id).session if self.vehicle_registry is not None else None
         normalized["session_position_epoch"] = getattr(session, "_position_epoch", None)
         with self._lock:
             self.check_coordinate_calibration_run(normalized)
+            session_cutoff = self._notice_trial_calibration_session(node_id, session)
+            normalized["valid_for_ms"] = max(100, min(int(evidence["valid_for_ms"]),
+                                                       self._trial_calibration_limit(normalized)))
             previous = self._coordinate_calibrations.get(node_id)
+            source = self._fresh_source_time(normalized)
+            if "revocation_reason" in normalized:
+                self._apply_calibration_revocation(node_id, normalized, previous, source)
+            elif usable:
+                revoked = self._calibration_revocations.get(node_id)
+                if ((revoked is not None and (source is None or source <= revoked.source_time
+                                             or normalized["local_origin_id"] in revoked.origin_ids))
+                        or (session_cutoff is not None and (source is None or source <= session_cutoff))):
+                    raise ValueError("coordinate_calibration_revoked")
             generation = previous.get("_geometry_generation") if previous is not None else None
             if generation is None or not _same_calibration_geometry(previous, normalized):
                 self._calibration_geometry_generation += 1
@@ -883,13 +982,19 @@ class RuntimeStateStore:
 
     def _coordinate_calibration(self, node_id: str) -> tuple[dict[str, Any] | None, str]:
         with self._lock:
+            if node_id not in self._coordinate_calibrations:
+                return None, "unavailable"
+            session = self.vehicle_registry.get_vehicle(node_id).session if self.vehicle_registry is not None else None
+            self._notice_trial_calibration_session(node_id, session)
             calibration = copy.deepcopy(self._coordinate_calibrations.get(node_id))
-        if calibration is None:
-            return None, "unavailable"
+            if calibration is None:
+                return None, "unavailable"
+            if (calibration["valid_for_ms"] > _MAX_CALIBRATION_TTL_MS
+                    and self._trial_calibration_limit(calibration) <= _MAX_CALIBRATION_TTL_MS):
+                return None, "unavailable"
         received = float(calibration.pop("received_monotonic"))
         age_ms = max(0, int(round((self._monotonic() - received) * 1000)))
         calibration["evidence_age_ms"] = age_ms
-        session = self.vehicle_registry.get_vehicle(node_id).session if self.vehicle_registry is not None else None
         if calibration.get("session_position_epoch") != getattr(session, "_position_epoch", None):
             return calibration, "unavailable"
         changed = getattr(session, "_position_epoch_changed_timestamp", None)
@@ -902,6 +1007,8 @@ class RuntimeStateStore:
             except (KeyError, TypeError, ValueError, AttributeError):
                 return calibration, "unavailable"
         if age_ms > int(calibration["valid_for_ms"]):
+            return calibration, "stale"
+        if calibration["valid_for_ms"] > _MAX_CALIBRATION_TTL_MS and not self._source_fresh(calibration):
             return calibration, "stale"
         return calibration, str(calibration.get("status") or "unavailable")
 

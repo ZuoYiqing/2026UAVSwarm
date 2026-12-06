@@ -920,11 +920,24 @@ class MavlinkBackendSession:
             ))
             stop_sequence = (armed[0] if (main, sub) in PINNED_MODES else
                              min(armed[0], landed[0]) if armed and landed else None)
+            last_rx = self._health_sample_sources.get("HEARTBEAT")
+            source = {"system_id": last_rx[1], "component_id": last_rx[2]} if last_rx else None
             return {"fresh": heartbeat_fresh, "landed_fresh": landed_fresh,
                     "active": False if stopped else True if heartbeat_fresh else None,
                     "stop_sequence": stop_sequence,
                     "mode": {"main_mode": main, "sub_mode": sub},
-                    "armed": armed[1] if armed else None, "landed_state": landed[1] if landed else None}
+                    "armed": armed[1] if armed else None, "landed_state": landed[1] if landed else None,
+                    "heartbeat_sample": {
+                        "sequence": armed[0] if armed else None,
+                        "source": source if armed and last_rx and armed[0] == last_rx[0] else None,
+                        "age_ms": round((now - armed[2]) * 1000, 1) if armed else None,
+                        "sample_timestamp": armed[3] if armed else None,
+                        "last_rx_sequence": last_rx[0] if last_rx else None,
+                        "last_rx_source": source,
+                        "identity_error": (self.identity_error or {}).get("code"),
+                    },
+                    "landed_sample": {"sequence": landed[0] if landed else None,
+                                      "age_ms": round((now - landed[2]) * 1000, 1) if landed else None}}
 
     def request_home_position(self, *, timeout_s: float = 3.0) -> dict[str, Any]:
         """Request HOME through the sole RX owner and corroborate local XY with GPS.

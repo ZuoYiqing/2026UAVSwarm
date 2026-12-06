@@ -14,7 +14,7 @@ from tests.unit.test_runtime_ground_completion import GROUND, publish_context
 from uav_runtime.agent.executor import RealActionExecutor, StepOutcome
 from uav_runtime.http import routes, server
 from uav_runtime.http.mission_progress import MissionProgress
-from uav_runtime.http.sitl_mission import SitlMission
+from uav_runtime.http.sitl_mission import SitlFlightGuard, SitlMission
 from uav_runtime.http.sitl_proposal import IDENTITY, LANDING_ENTRY_3D_FIELD, NODE_IDS, SitlPlanBlocked, compile_proposal
 
 
@@ -402,6 +402,36 @@ def test_round2_approval_cannot_be_used_for_full_fleet_execution(session):
     assert not session.requests and not session.captures
 
 
+def test_running_round2_scope_binds_expected_run_and_approval_digest(session):
+    enable_single_vehicle_trial(session, round2=True)
+    mission = SitlMission("http://127.0.0.1:1/api/algorithm/sitl-preview", session.approval,
+                          registry=session.registry, store=session.store, provider=session.mission.provider,
+                          expected_run_id=session.health["run_id"], single_vehicle_trial="UAV-01")
+    assert mission.preview("fixture objective")["execution_authorized"] is False
+    session.manifest["evidence_id"] = "different-approval"
+    session.approval.write_text(json.dumps(session.manifest), encoding="utf-8")
+    with pytest.raises(SitlPlanBlocked, match="simulation_approval_changed"):
+        mission.preview("fixture objective")
+    assert not session.captures
+
+
+def test_l5_fleet_refusal_records_peer_samples_without_admitting_launch(session):
+    enable_single_vehicle_trial(session, round2=True)
+    _, view = preview()
+    parked = session.registry.get_vehicle("UAV-02").session
+    parked.autonomous_state = lambda: {
+        "fresh": False, "armed": False, "landed_fresh": True, "landed_state": 1,
+        "heartbeat_sample": {"sequence": 12, "age_ms": 2050., "source": {"system_id": 2, "component_id": 1}},
+        "landed_sample": {"sequence": 17, "age_ms": 100.},
+    }
+    _, run = execute(view)
+    assert run["failure_reason"] == "fleet_not_ready" and not session.captures
+    assert run["detail"]["reason_codes"] == ["fresh_disarmed_evidence_unavailable:UAV-02"]
+    observed = run["detail"]["peer_observations"]["UAV-02"]
+    assert observed["heartbeat_sample"]["sequence"] == 12 and observed["heartbeat_sample"]["age_ms"] == 2050.
+    assert observed["fresh"] is False and observed["armed"] is False and observed["landed_state"] == 1
+
+
 def shorten_fake_calibration_window(session, node):
     calibration, status = session.store.coordinate_calibration(node)
     assert status == "calibrated"
@@ -709,9 +739,9 @@ def test_duplicate_arrival_receipt_from_another_step_never_counts(session, monke
     prior = routes._post_reviewed_sitl_step
     receipt_id = None
 
-    def duplicate(url, body, timeout):
+    def duplicate(url, body, timeout, *, guard):
         nonlocal receipt_id
-        status, response = prior(url, body, timeout)
+        status, response = prior(url, body, timeout, guard=guard)
         if url.endswith("/goto") and body["north_m"] != 0:  # Only outward GOTO.
             if receipt_id is None:
                 receipt_id = response["action_id"]
@@ -780,6 +810,8 @@ def test_unconfigured_route_and_untrusted_connection_are_not_demo(session, monke
     ("speed", "landing_entry_not_settled"),
     ("missing_speed", "landing_entry_not_settled"),
     ("nan_speed", "landing_entry_not_settled"),
+    ("no_renewal", "landing_calibration_renewal_unavailable"),
+    ("capture_before_hover", "landing_calibration_renewal_unavailable"),
     ("peer_drift", "launch_position_outside_approval"),
 ])
 def test_landing_entry_uses_tighter_approved_evidence(session, monkeypatch, failure, reason):
@@ -835,6 +867,7 @@ def test_landing_accepts_valid_calibration_without_hover_renewal(session, monkey
     旧规则让每一次 LAND 都以 landing_calibration_renewal_unavailable 结束 ——
     即使当时的标定还有 4 分钟有效期。
     """
+    enable_single_vehicle_trial(session, round2=True)
     _, view = preview()
 
     def stall_final_goto(backend, **kwargs):
@@ -858,6 +891,7 @@ def test_landing_rejects_calibration_without_enough_remaining_budget(session, mo
 
     TTL 变长不等于可以无限旧 —— required_remaining_ms（56000 ms）仍是硬条件。
     """
+    enable_single_vehicle_trial(session, round2=True)
     _, view = preview()
 
     def starve_budget(backend, **kwargs):
@@ -875,6 +909,72 @@ def test_landing_rejects_calibration_without_enough_remaining_budget(session, mo
     _, run = execute(view)
     assert run["result"] == "failed", run
     assert run["failure_reason"] == "landing_calibration_renewal_unavailable", run
+
+
+def test_trial_reports_changed_version_outside_hover_without_mislabeling(session, monkeypatch):
+    enable_single_vehicle_trial(session, round2=True)
+    _, view = preview()
+    versions = []
+
+    def renew_on_return(backend, **kwargs):
+        result = session.goto_adapter(backend, **kwargs)
+        if "max_horizontal_mps" in kwargs:
+            backend.session.fake_stall = True
+            versions.extend(renew_calibration(session, "UAV-01"))
+        return result
+
+    monkeypatch.setattr(routes.Px4SitlBackend, "execute_goto_action", renew_on_return)
+    _, run = execute(view)
+    assert run["result"] == "completed", run
+    proof = run["step_outcomes"][-1]["evidence"]["sitl_landing_entry"]["landing_calibration"]
+    assert proof["calibration_version"] == versions[1] != versions[0]
+    assert proof["version_changed_from_handoff"] and not proof["capture_within_hover_window"]
+    assert not proof["same_as_handoff"] and not proof["renewed_during_hover"]
+
+
+@pytest.mark.parametrize("changed,reason", [
+    ("removed_ground", "ground_reference_unavailable"),
+    ("new_version", "ground_reference_changed_or_stale"),
+    ("run_retired", "simulation_run_changed"),
+    ("origin_epoch_reset", "ground_reference_unavailable"),
+    ("position_drift", "landing_entry_position_drift"),
+    ("parked_peer_outside_pad", "launch_position_outside_approval"),
+])
+def test_reviewed_landing_rechecks_before_adapter_dispatch(session, monkeypatch, changed, reason):
+    enable_single_vehicle_trial(session, round2=True)
+    _, view = preview()
+    prepare = SitlFlightGuard._check_descent_entry
+
+    def interrupt_after_prepare(guard, node):
+        proof = prepare(guard, node)
+        if changed == "new_version":
+            renew_calibration(session, node)
+        elif changed == "origin_epoch_reset":
+            session.registry.get_vehicle(node).session._position_epoch += 1
+        elif changed in {"position_drift", "parked_peer_outside_pad"}:
+            drift_node = node if changed == "position_drift" else "UAV-03"
+            owner = session.registry.get_vehicle(drift_node).session
+            owner.fake_position["x_m"] += 0.41
+        else:
+            health = {**session.health, "source_timestamp": newer_source_timestamp(session.health["source_timestamp"])}
+            if changed == "run_retired":
+                health["run_id"] = "other-run"
+            else:
+                health.pop("ground_reference")
+            session.store.update_simulation_evidence(health)
+        return proof
+
+    def unexpected_land(*args, **kwargs):
+        pytest.fail("reviewed LAND must not enter the adapter after evidence was invalidated")
+
+    monkeypatch.setattr(SitlFlightGuard, "_check_descent_entry", interrupt_after_prepare)
+    monkeypatch.setattr(routes.Px4SitlBackend, "execute_land_action", unexpected_land)
+    _, run = execute(view)
+    assert run["result"] == "failed" and run["failure_reason"] == reason, run
+    evidence = run["step_outcomes"][-1]["evidence"]
+    assert evidence["flight_command_sent"] is False
+    assert "sitl_landing_entry" in evidence and "sitl_landing" not in evidence
+    assert session.registry.get_vehicle("UAV-01").session.calls == ["takeoff", "goto", "hold", "goto"]
 
 
 @pytest.mark.parametrize("failure", ["off_pad", "not_disarmed", "short_window", "old_sample"])

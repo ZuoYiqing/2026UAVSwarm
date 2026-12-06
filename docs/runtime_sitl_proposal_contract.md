@@ -35,7 +35,11 @@ Simulation 发布本机文件，其他人不能替其签发。传输仍为 `cont
 
 返台 GOTO 使用同一 `LOCAL_POSITION_NED` 帧里的位置和 `vx / vy / vz`，速度缺失或非有限时不按零处理。连续 2 秒须同时符合位置、水平速度和绝对垂直速度限制；超限或样本间隔超过 0.5 秒重新计时。恢复到 `AUTO_LOITER` 后，计划内 LAND 至多等 2 秒取得严格晚于模式恢复游标的同 run/epoch 位速样本，再核对台上方位置和速度；位置漂移与速度超限分别报告 `landing_entry_position_drift`、`landing_entry_not_settled`。不改操作员独立 LAND 的受控恢复入口。
 
-LAND 下发前还要在恢复悬停后取得新的同几何标定。Runtime 最多等 20 秒（含等待新位速样本），要求 `evidence.capture_window.started_at / finished_at` 为带时区的采集时间，整个窗口落在这次已确认的悬停内，且标定至少剩 56 秒有效期（LAND 默认命令、两路证据流各 10 秒，观测 25 秒，余量 1 秒）。证据不够则拒绝执行该步，不自动补动作。成功回执的 `evidence.sitl_landing.entry` 保留位置、速度、恢复游标以及实际接纳的标定版本、源时间、采集窗口和剩余时长。落台仍需新鲜 landed/disarmed、地面与 ≤0.40m 三维误差，至少 3 个新样本稳定 ≥0.5 秒，然后才允许下一架次。Runtime 不替代 Simulation 的独立实测落点、净空或机间距验收。
+LAND 下发前最多等 20 秒（含等新位速样本），标定至少剩 **56 秒**（LAND 默认命令、两路证据流各 10 秒，观测 25 秒，余量 1 秒）。**三机和其他非单机路径**仍要求一份新的同几何标定，且带时区的 `evidence.capture_window.started_at / finished_at` 整段落在恢复后确认的悬停窗口内。下面的单机试验可以复用仍有足够预算的同几何标定，不要求恰好在悬停期续期。两条路径都不在证据不足时补动作。
+
+计划内 LAND 进入适配器前使用内部计划、节点、请求 ID 及轨迹 ID 对账；再次核对当前 run、批准、实时健康、停泊队友、本机位速及所准备的**同一份标定和地面参考**，并重算剩余预算。没有当前匹配证据就不进适配器，返回 `flight_command_sent:false` 和 `sitl_dispatch_refusal`。这两个字段是派发边界的结论，不代表所有后续失败都没发过指令；命令超时、ACK 或结案失败不能反推指令没发。独立操作员恢复 LAND 不要求计划凭证。成功回执的 `evidence.sitl_landing.entry.dispatch_recheck` 留存实际派发复核的位速样本、标定版本和剩余预算。
+
+落台仍需新鲜 landed/disarmed、地面与 ≤0.40m 三维误差，至少 3 个新样本稳定 ≥0.5 秒，然后才允许下一架次。Runtime 不替代 Simulation 的独立实测落点、净空或机间距验收。
 
 标定 `calibration_version` 含采样时间，不是几何身份。动作期间仅接纳同仿真 run、同 PX4/Gazebo 原点与进程上下文、同会话 position epoch、同 scene/map 及**逐轴完全相同** NED 平移的新鲜重证。真实平移变化、换原点/地图/run、旧样本回放、过期及动作中变了又改回均不可替代原动作证据。Runtime 不修改标定 TTL，不将新测量的不同平移强行视作续期。
 
@@ -43,11 +47,25 @@ LAND 下发前还要在恢复悬停后取得新的同几何标定。Runtime 最�
 
 用仿真单独签发的单机批准和启动参数 `--sitl-single-vehicle-trial UAV-01`。新批准仍为 `approval_revision:2`，只将 UAV-01 返台 GOTO 的停稳半径收至 **0.15 m**（连续 2 秒及位速门槛不变），留出模式切换余量；`live_conditions.landing_entry_max_return_3d_error_m:0.30` 单独规定恢复悬停后 LAND 入口三维上限，水平仍不超过 **0.30 m**。旧批准未提供这个字段时沿用旧双用途判据；新的单机批准不能用于三机执行。普通 GOTO 的默认容差和 **0.40 m** 落台三维上限均不变。
 
-如果只有停泊队友的标定过期，单机 LAND 前可在**原有 20 秒窗口内**被动等它续期。期间仍检查同 run、身份、会话 epoch、实时位姿、停泊队友 landed/disarmed 和 UAV-01 的入口状态；不用队友的过期平移验证泊位。发 LAND 之前，必须重新通过三机当前标定及泊位检查，且 UAV-01 的悬停重证仍有 **56 秒**以上有效期。等不到会返回节点及等待时长，不下发该步。
+如果只有停泊队友的标定过期，单机 LAND 前可在**原有 20 秒窗口内**被动等它续期。期间仍检查同 run、身份、会话 epoch、实时位姿、停泊队友 landed/disarmed 和 UAV-01 的入口状态；不用队友的过期平移验证泊位。发 LAND 之前，必须重新通过三机当前标定及泊位检查，且 UAV-01 当前同几何标定至少剩 **56 秒**。等不到会返回节点及等待时长，不下发该步。
 
-UAV-01 从起飞前至 LAND 结案必须保持同一连续标定区间。Runtime 按来源时间和本地接收时间核对相邻有效期；迟到重发不能覆盖中断，几何或位置 epoch 变化也不能继承旧区间。区间中断报告 `sitl_calibration_continuity_broken`；当前无有效证据时仍拒绝。已过派发门禁的 LAND 无论后续成败都保留 `evidence.sitl_landing_entry` 和 `evidence.sitl_calibration_at_takeoff`，这两项不代表落台。只有成功核验时才有 `evidence.sitl_landing.calibration_at_completion`；它与起飞记录同 `simulation_run_id`、同 `segment_id`，且仍有有效期。
+常规标定和健康证据仍各自以 **60 秒**为上限。仅本节显式启动的单机试验、同一获批文件、预先绑定的 managed run 和匹配的 scene/map/world，才接收最长 **300 秒**的固定平移证据（包括本次试验所依赖的两个停泊节点）。发布者须给出 uORB 原点、进程及 Gazebo model 身份、≤0.040 m 固定平移测量结果及 `evidence.fixed_translation.authorization:{scope:"sitl_uav01_round2",approval_sha256:"<批准文件原始字节的 SHA-256>"}`。未满足条件仍钳制到 60 秒；没有活跃匹配的运行和已验证的地面绑定时不会接纳长 TTL。许可和文件指纹不授予执行，也不放宽健康、心跳和位姿的新鲜度。
 
-本轮联验须在一个**新**的隔离仿真 run 内留档同一 Plan、五步回执和独立 `gazebo-poses.jsonl`；观察器应在人工确认之前已写入该 run 的首帧并持续覆盖到落地稳定。五步通过、标定连续、独立位姿确认台心三维误差 ≤0.40 m 三项缺一不可。旧 run、回执 ACK 或分别运行取得的材料不能补分。
+仿真侧监测到明确的原点、PX4 进程、Gazebo model 或世界身份变化时，通过已有标定端点提交该节点旧身份的撤销（`status:"unavailable",valid:false`、新的检测时间、`revocation_reason`）。Runtime 只接纳与当前 managed run 和已缓存身份匹配的更新撤销，收到即失效，并拒收较早采样或已撤销原点重新发布。Runtime 观察到的 position epoch 或会话对象改变也会拒绝旧证据。单次配对质量不足不冒充身份变化；TTL 本身不能证明未被观测到的重置或漂移。
+
+**仅该单机模式**启用从起飞前至 LAND 结案的同一连续标定区间判据。Runtime 按来源时间和本地接收时间核对相邻有效期；迟到重发不能覆盖中断，几何或位置 epoch 变化也不能继承旧区间。区间中断报告 `sitl_calibration_continuity_broken`；当前无有效证据时仍拒绝。只要已经形成下降入口凭证，就保留 `evidence.sitl_landing_entry` 和 `evidence.sitl_calibration_at_takeoff`；这两项不表示一定已派发或已触地。只有成功核验时才有 `evidence.sitl_landing.calibration_at_completion`；它与起飞记录同 `simulation_run_id`、同 `segment_id`，且仍有有效期。
+
+回执 `landing_calibration.version_changed_from_handoff` 只比较进入返台步骤时和下降入口的版本，`capture_within_hover_window` 只验证采集时窗。兼容字段 `same_as_handoff` 等于版本未变，`renewed_during_hover` 等于版本变化且采集时窗完整；不能用后者的取反推断同一版本。
+
+### 单机完整落台归档
+
+- 固定 Runtime/仿真/算法提交、批准 SHA、scene/map/world、仿真 `simulation_run_id`、`plan_id` 与执行 `run_id`。保存只读预览、人工确认后的五步终态回执和标定源时间、连续区间、结案剩余预算。若在一个仿真 run 里执行了多个计划，独立轨迹还须按这份回执的时间范围关联到**这次**架次。
+- 原始 `gazebo-poses.jsonl` 应有同 run/批准的捕获起止、有效的整份捕获判定，第一帧早于人工确认，持续覆盖起飞至落地稳定。归档对应帧区间、模型身份、落地后的连续接地样本数与跨度（至少 3 帧、≥0.5 秒）、最大台心三维误差（≤0.40 m）。Runtime 回执提供 landed/disarmed 与当前地面证据；Gazebo 提供独立位姿。五步通过、标定连续、独立落点三项必须在同一次成立。
+- 完整捕获若为 `invalid_capture`，保留原文件和原判定。可另存片段并记录起止、采用理由和仅供诊断的用途，但不得用片段改判整份捕获或给另一个 run 补验。ACK、Runtime-only 回执和旧 run 不计作独立落台证据。
+
+### L5 只读对账
+
+历史 20% 收包丢失的失败证据只记录了 `fresh_disarmed_evidence_unavailable:UAV-02`，不能判断心跳未到、身份不符，还是收到后已过期/因会话重置被清除。当前 `fleet_not_ready.detail.peer_observations`（或计划步骤的 `evidence.peer_observations`）记录拒绝节点的心跳 RX 序号、来源、年龄、最近接收序号、已知身份错误及 landed 样本/状态；缺失字段以空值保留，不凭空填成停泊。诊断只读取缓存，不申请数据流，不改变现有新鲜度门槛。后续先隔离对照发送端、注入计数和接收记录，定性停泊队友证据为什么断档，再分别验“降级时能否启动”和“已启动后遇到降级能否继续或安全收尾”。
 
 常见拒绝：`fresh_simulation_health_required`、`simulation_approval_invalid`、`simulation_approval_revision_required`、`simulation_run_changed`、`plan_not_approved_by_simulation`、`return_settling_parameters_required`、`invalid_return_settling_parameters`、`sitl_reviewed_preview_required`、`sitl_single_vehicle_trial_not_approved`、`landing_entry_not_settled`、`landing_entry_position_drift`、`landing_entry_outside_approval`、`landing_calibration_renewal_unavailable`、`verified_return_sample_required`、`landing_pad_completion_unverified`。不能把失败/超时自动改成批准重试。
 

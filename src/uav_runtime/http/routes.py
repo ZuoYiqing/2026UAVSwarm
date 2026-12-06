@@ -7,6 +7,7 @@ accept arbitrary shell commands from the browser.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from functools import partial
 import os
 from pathlib import Path
 from threading import Lock
@@ -410,6 +411,7 @@ def _execute_flight_action(
     action: str,
     smoke: bool = False,
     settling_speed_limits: dict[str, float] | None = None,
+    reviewed_landing_guard: SitlFlightGuard | None = None,
 ) -> dict[str, Any]:
     handle, selection = _resolve_vehicle(req, require_online=True)
     cfg = handle.config.to_mavlink_config()
@@ -670,7 +672,8 @@ def _execute_flight_action(
             }
         elif action == "land":
             # Ordinary LAND confirms the stated scene ground, not a named pad.
-            landing_context = RUNTIME_STATE_STORE.ground_landing_context(handle.config.node_id)
+            if reviewed_landing_guard is None:
+                landing_context = RUNTIME_STATE_STORE.ground_landing_context(handle.config.node_id)
             calibration, reference = landing_context if landing_context is not None else ({}, {})
             action_req.params = {
                 "command_timeout_ms": req.command_timeout_ms,
@@ -687,6 +690,20 @@ def _execute_flight_action(
             }
         cursor_getter = getattr(handle.session, "observation_cursor", None)
         execution_cursor = cursor_getter() if callable(cursor_getter) else None
+        if reviewed_landing_guard is not None:
+            try:
+                landing_context = reviewed_landing_guard.recheck_landing_dispatch(
+                    handle.config.node_id, req.request_id, req.trace_id, action_id)
+            except SitlPlanBlocked as exc:
+                return _finalize_action(
+                    action_id=action_id, handle=handle, rt=rt, cfg=cfg, event_type="http_land",
+                    out={**identity, "action": action, "result": "fail", "accepted": False,
+                         "execution_admitted": False, "flight_command_sent": False,
+                         "failure_reason": exc.code, "code": exc.code, "policy_decision": policy_event,
+                         "sitl_dispatch_refusal": exc.detail, "ack_evidence": [], "completion_evidence": None},
+                )
+            action_req.params.update(ground_reference=landing_context[1],
+                                     translation_scene_ned_m=landing_context[0]["translation_scene_ned_m"])
         execution_started = True
         gateway_result = rt.gateway.execute("mavlink", action_req)
         out = dict(gateway_result.get("raw_result") or {
@@ -790,9 +807,9 @@ def takeoff(payload: dict[str, Any]) -> dict[str, Any]:
     return _execute_flight_action(TakeoffRequest.from_json(payload), action="takeoff")
 
 
-def land(payload: dict[str, Any]) -> dict[str, Any]:
+def land(payload: dict[str, Any], *, reviewed_guard: SitlFlightGuard | None = None) -> dict[str, Any]:
     """Controlled LAND requiring fresh landed-state and disarmed evidence."""
-    return _execute_flight_action(LandRequest.from_json(payload), action="land")
+    return _execute_flight_action(LandRequest.from_json(payload), action="land", reviewed_landing_guard=reviewed_guard)
 
 
 def goto(payload: dict[str, Any], *, reviewed_sitl_step: bool = False) -> dict[str, Any]:
@@ -980,10 +997,10 @@ def _execute_plan_request(
     return RUNTIME_STATE_STORE.finish_plan_execution(req.plan["plan_id"], {**metadata, **result})
 
 
-def _post_reviewed_sitl_step(url: str, body: dict, timeout: float) -> tuple[int, Any]:
+def _post_reviewed_sitl_step(url: str, body: dict, timeout: float, *, guard: SitlFlightGuard) -> tuple[int, Any]:
     # Trusted in-process dispatch; exactly the same action/lifecycle/Policy
     # handlers, without exposing a way to spoof the internal marker via HTTP.
-    return dispatch("POST", urlsplit(url).path, body=body, _reviewed_sitl_step=True)
+    return dispatch("POST", urlsplit(url).path, body=body, _reviewed_sitl_guard=guard)
 
 
 def _plans_execute_once(
@@ -1056,12 +1073,14 @@ def _plans_execute_once(
         created_at=str(payload_plan.get("created_at") or _utc_now()),
     )
 
+    guard = SitlFlightGuard(sitl, review) if sitl is not None and review is not None else None
     controller = PlanExecutionController(
         # 用与动作链路同一个审计文件。注意这里**不能**用 rt：RuntimeOrchestrator
         # 是按次为单个动作构造的（见 _policy_checked_sitl_action），不是模块级对象。
         audit=AuditLog(AUDIT_PATH),
         action_executor=RealActionExecutor(api_base=_self_api_base(), plan_id=plan.plan_id,
-                                           **({"post": _post_reviewed_sitl_step} if review is not None else {})),
+                                           **({"post": partial(_post_reviewed_sitl_step, guard=guard)}
+                                              if guard is not None else {})),
     )
     loaded = controller.load_plan(plan)
     approval = PlanApproval.create(
@@ -1092,7 +1111,6 @@ def _plans_execute_once(
     coverage, coverage_reason, coverage_polygon = configured_coverage(
         getattr(VEHICLE_REGISTRY, "scene", None), payload_plan["map_version"],
     )
-    guard = SitlFlightGuard(sitl, review) if sitl is not None and review is not None else None
     progress = MissionProgress(
         controller.action_executor, approved, scene_id=payload_plan["scene_id"],
         map_version=payload_plan["map_version"],
@@ -1452,17 +1470,17 @@ def _is_action_result_event(event: dict[str, Any]) -> bool:
 
 def dispatch(
     method: str, path: str, *, body: dict[str, Any] | None = None, query: str = "",
-    preview_model: LocalPreviewModel | None = None, _reviewed_sitl_step: bool = False,
+    preview_model: LocalPreviewModel | None = None, _reviewed_sitl_guard: SitlFlightGuard | None = None,
 ) -> tuple[int, Any]:
     """Dispatch a fixed HTTP allowlist; no route maps to arbitrary commands."""
     normalized = path.rstrip("/") or "/"
     payload = body or {}
     if (SITL_MISSION is not None and method == "POST" and normalized.startswith("/api/actions/")
-            and normalized != "/api/actions/land" and not _reviewed_sitl_step):
+            and normalized != "/api/actions/land" and _reviewed_sitl_guard is None):
         return 403, {"error": "sitl_reviewed_preview_required", "execution_authorized": False}
     try:
         return _dispatch_known(method, normalized, path=path, payload=payload, query=query,
-                               preview_model=preview_model, reviewed_sitl_step=_reviewed_sitl_step)
+                               preview_model=preview_model, reviewed_sitl_guard=_reviewed_sitl_guard)
     except VehicleRegistryError as exc:
         return exc.status, {"version": "1.0", "timestamp": _utc_now(), **exc.to_dict(), "source": "vehicle_registry"}
     except ActionLifecycleError as exc:
@@ -1475,7 +1493,7 @@ def dispatch(
 def _dispatch_known(
     method: str, normalized: str, *, path: str, payload: dict[str, Any], query: str,
     preview_model: LocalPreviewModel | None = None,
-    reviewed_sitl_step: bool = False,
+    reviewed_sitl_guard: SitlFlightGuard | None = None,
 ) -> tuple[int, Any]:
     if method == "GET" and normalized == "/api/mission/progress":
         return 200, mission_progress()
@@ -1508,10 +1526,10 @@ def _dispatch_known(
         result = takeoff(payload)
         return int(result.pop("_http_status", 200)), result
     if method == "POST" and normalized == "/api/actions/land":
-        result = land(payload)
+        result = land(payload, reviewed_guard=reviewed_sitl_guard) if reviewed_sitl_guard is not None else land(payload)
         return int(result.pop("_http_status", 200)), result
     if method == "POST" and normalized == "/api/actions/goto":
-        result = goto(payload, reviewed_sitl_step=True) if reviewed_sitl_step else goto(payload)
+        result = goto(payload, reviewed_sitl_step=True) if reviewed_sitl_guard is not None else goto(payload)
         return int(result.pop("_http_status", 200)), result
     if method == "POST" and normalized == "/api/actions/hold-position":
         result = hold_position(payload)
