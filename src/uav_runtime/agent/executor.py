@@ -272,6 +272,9 @@ class RealActionExecutor:
             if isinstance(takeoff_ack, dict):
                 evidence["takeoff_result_name"] = takeoff_ack.get("result_name")
         elif action_type == "land":
+            for key in ("flight_command_sent", "sitl_dispatch_refusal"):
+                if key in payload:
+                    evidence[key] = payload[key]
             completion = payload.get("completion_evidence")
             if isinstance(completion, dict):
                 evidence["completion_reached"] = completion.get("completion_reached")

@@ -164,6 +164,23 @@ def message(kind, *, system=2, **fields):
                            get_srcComponent=lambda: 1, **fields)
 
 
+def test_parked_diagnostics_distinguish_old_heartbeat_from_cleared_observation(evidence_session):
+    session, clock = evidence_session
+    session.dispatch_message(message("HEARTBEAT", base_mode=0, custom_mode=0))
+    session.dispatch_message(message("EXTENDED_SYS_STATE", landed_state=1))
+    session.dispatch_message(message("LOCAL_POSITION_NED", x=0., y=0., z=0., time_boot_ms=5000))
+    clock[0] += 2.01
+    stale = session.autonomous_state()
+    assert not stale["fresh"] and stale["armed"] is False
+    assert stale["heartbeat_sample"]["age_ms"] == pytest.approx(2010)
+    assert stale["heartbeat_sample"]["source"] == {"system_id": 2, "component_id": 1}
+    assert stale["heartbeat_sample"]["sequence"] == stale["heartbeat_sample"]["last_rx_sequence"]
+    session.dispatch_message(message("LOCAL_POSITION_NED", x=0., y=0., z=0., time_boot_ms=100))
+    reset = session.autonomous_state()
+    assert reset["armed"] is None and reset["heartbeat_sample"]["sequence"] is None
+    assert reset["heartbeat_sample"]["last_rx_sequence"] == stale["heartbeat_sample"]["sequence"]
+
+
 def feed_home(session, *, home_x=0., local_x=0., global_lat=470000000, boot=1000):
     session.dispatch_message(message("LOCAL_POSITION_NED", x=local_x, y=0., z=-3., time_boot_ms=boot))
     session.dispatch_message(message("GLOBAL_POSITION_INT", lat=global_lat, lon=80000000, time_boot_ms=boot))
