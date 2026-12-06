@@ -5,6 +5,7 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from email.message import Message
 import json
+from threading import RLock
 from types import SimpleNamespace
 
 import pytest
@@ -81,9 +82,25 @@ def session(chain, monkeypatch, tmp_path):
         state.fake_renewal_pending = False
         state.fake_stall = False
         state.fake_sequence = 2
+        state.fake_mode = (4, 3)
+        state.fake_mode_commands = []
+        state.command_lock = RLock()
         state.autonomous_state = lambda owner=state: {"fresh": True, "armed": owner.fake_airborne, "landed_fresh": True,
                                                       "landed_state": 2 if owner.fake_airborne else 1,
-                                                      "mode": {"main_mode": 4, "sub_mode": 3}}
+                                                      "mode": {"main_mode": owner.fake_mode[0], "sub_mode": owner.fake_mode[1]},
+                                                      "heartbeat_sample": {"sequence": owner.fake_sequence, "age_ms": 0,
+                                                          "source": {"system_id": owner.config.target_system,
+                                                                     "component_id": owner.config.target_component}}}
+
+        def set_mode(*, main_mode, sub_mode, timeout_s, confirm_timeout_s, parked_land_epoch, owner=state):
+            assert not owner.fake_airborne and (main_mode, sub_mode) == (4, 3) and parked_land_epoch == owner._position_epoch
+            owner.fake_mode_commands.append((main_mode, sub_mode))
+            owner.fake_mode = (main_mode, sub_mode)
+            owner.fake_sequence += 1
+            return {"confirmed": True, "ack": {"result": 0},
+                    "observed_main_mode": main_mode, "observed_sub_mode": sub_mode}
+
+        state.set_mode = set_mode
         state._position_epoch = 0
         state.local_position_evidence = lambda owner=state: {
             "sample_timestamp": owner.fake_sample_at.isoformat(), "stale": False, "position_age_ms": 0,
@@ -425,11 +442,147 @@ def test_l5_fleet_refusal_records_peer_samples_without_admitting_launch(session)
         "landed_sample": {"sequence": 17, "age_ms": 100.},
     }
     _, run = execute(view)
+    assert run["result"] == "blocked" and run["execution_authorized"] is False
     assert run["failure_reason"] == "fleet_not_ready" and not session.captures
-    assert run["detail"]["reason_codes"] == ["fresh_disarmed_evidence_unavailable:UAV-02"]
-    observed = run["detail"]["peer_observations"]["UAV-02"]
+    detail = run["step_outcomes"][0]["evidence"]
+    assert run["detail"] == detail
+    assert detail["reason_codes"] == ["fresh_disarmed_evidence_unavailable:UAV-02"]
+    window = detail["preflight_wait"]
+    assert window["waited_ms"] == window["budget_ms"] == 8000
+    assert window["retry_count"] == 32
+    observed = detail["peer_observations"]["UAV-02"]
     assert observed["heartbeat_sample"]["sequence"] == 12 and observed["heartbeat_sample"]["age_ms"] == 2050.
     assert observed["fresh"] is False and observed["armed"] is False and observed["landed_state"] == 1
+
+
+def test_round2_preview_and_launch_each_wait_for_a_current_joint_snapshot(session):
+    enable_single_vehicle_trial(session, round2=True)
+    parked = session.registry.get_vehicle("UAV-02").session
+    observed = parked.autonomous_state
+    recover_at = [session.clock[0] + .75]
+
+    def intermittent():
+        state = observed()
+        if session.clock[0] < recover_at[0]:
+            return {**state, "fresh": False, "heartbeat_sample": {**state["heartbeat_sample"], "age_ms": 2500}}
+        return {**state, "heartbeat_sample": {**state["heartbeat_sample"], "sequence": 99}}
+
+    parked.autonomous_state = intermittent
+    _, view = preview()
+    assert view["result"] == "ready" and view["execution_authorized"] is False, view
+    assert view["preflight_wait"]["waited_ms"] == 750
+    assert view["preflight_wait"]["attempts"][0]["peer_observations"]["UAV-02"]["heartbeat_sample"]["age_ms"] == 2500
+    assert not session.captures
+    recover_at[0] = session.clock[0] + 1.25  # Preview is not evidence for launch.
+    _, run = execute(view)
+    assert run["result"] == "completed", run
+    launch = run["step_outcomes"][0]["evidence"]["preflight_wait"]
+    assert launch["phase"] == "before_takeoff" and launch["waited_ms"] == 1250 and launch["retry_count"] == 5
+    assert launch["attempts"][-1]["reason_codes"] == []
+    assert launch["attempts"][-1]["peer_observations"]["UAV-02"]["heartbeat_sample"]["sequence"] == 99
+
+
+def test_round2_readiness_never_combines_nonoverlapping_parked_samples(session):
+    enable_single_vehicle_trial(session, round2=True)
+    start = session.clock[0]
+    for i in (2, 3):
+        owner = session.registry.get_vehicle(f"UAV-0{i}").session
+        read = owner.autonomous_state
+        owner.autonomous_state = lambda read=read, i=i: {
+            **read(), "fresh": int((session.clock[0] - start) * 4) % 2 == i % 2,
+        }
+    _, view = preview()
+    assert view["failure_reason"] == "fleet_not_ready" and view["detail"]["preflight_wait"]["waited_ms"] == 8000
+    assert not session.requests and not session.captures
+
+
+@pytest.mark.parametrize("blocked", ["armed", "busy", "old_landing_mode", "run_replaced"])
+def test_round2_window_does_not_wait_through_hard_blockers(session, blocked):
+    enable_single_vehicle_trial(session, round2=True)
+    target = session.registry.get_vehicle("UAV-01").session
+    parked = session.registry.get_vehicle("UAV-02").session
+    if blocked == "armed":
+        state = parked.autonomous_state
+        parked.autonomous_state = lambda: {**state(), "armed": True, "fresh": False}
+    elif blocked == "busy":
+        session.registry.get_vehicle("UAV-02").runtime_state.active_action = "land"
+    elif blocked == "old_landing_mode":
+        target.fake_mode = (4, 6)
+    else:
+        state = parked.autonomous_state
+        parked.autonomous_state = lambda: {**state(), "fresh": False}
+        sleep = session.mission.sleep
+
+        def replace_run(seconds):
+            sleep(seconds)
+            session.store.update_simulation_evidence({
+                **session.health, "run_id": "other-run",
+                "source_timestamp": newer_source_timestamp(session.health["source_timestamp"]),
+            })
+
+        session.mission.sleep = replace_run
+    _, view = preview()
+    expected = {"armed": "fleet_not_ready", "busy": "fleet_not_ready",
+                "old_landing_mode": "sortie_standby_mode_required", "run_replaced": "simulation_run_changed"}
+    assert view["failure_reason"] == expected[blocked] and not session.captures
+    assert view["detail"]["preflight_wait"]["waited_ms"] == (250 if blocked == "run_replaced" else 0)
+
+
+def test_round2_two_sorties_use_the_same_session_after_confirmed_standby(session, monkeypatch):
+    enable_single_vehicle_trial(session, round2=True)
+    owner = session.registry.get_vehicle("UAV-01").session
+
+    def land_leaves_mode(backend, **kwargs):
+        receipt = session.land_adapter(backend, **kwargs)
+        owner.fake_mode = (4, 6)
+        return receipt
+
+    monkeypatch.setattr(routes.Px4SitlBackend, "execute_land_action", land_leaves_mode)
+    runs = []
+    for _ in range(2):
+        _, view = preview()
+        assert view["execution_authorized"] is False
+        _, run = execute(view)
+        assert run["result"] == "completed" and len(run["step_outcomes"]) == 5, run
+        assert run["simulation_run_id"] == session.health["run_id"]
+        end = run["step_outcomes"][-1]["evidence"]
+        assert end["sitl_landing"]["landed"] and end["sitl_landing"]["armed"] is False
+        standby = end["post_landing_standby"]
+        assert standby["next_sortie_ready"] and standby["mode_request_attempted"]
+        assert standby["heartbeat_after"]["sequence"] > standby["heartbeat_before"]["sequence"]
+        runs.append(run["run_id"])
+    assert len(set(runs)) == 2
+    assert owner.fake_mode_commands == [(4, 3), (4, 3)] and not owner.fake_airborne
+    assert owner.calls == ["takeoff", "goto", "hold", "goto", "land"] * 2
+    assert all(not session.registry.get_vehicle(n).session.calls for n in ("UAV-02", "UAV-03"))
+
+
+@pytest.mark.parametrize("failed", ["ack_only", "armed_after_landing"])
+def test_round2_does_not_report_ready_without_new_disarmed_standby_evidence(session, monkeypatch, failed):
+    enable_single_vehicle_trial(session, round2=True)
+    _, view = preview()
+    owner = session.registry.get_vehicle("UAV-01").session
+    proof = SitlFlightGuard._verify_landing
+
+    def alter_after_landing(guard, step, raw):
+        result = proof(guard, step, raw)
+        owner.fake_mode = (4, 6)
+        if failed == "armed_after_landing":
+            owner.fake_airborne = True
+        return result
+
+    def ack_without_heartbeat(**kwargs):
+        owner.fake_mode_commands.append((kwargs["main_mode"], kwargs["sub_mode"]))
+        return {"confirmed": True, "ack": {"result": 0}, "observed_main_mode": 4, "observed_sub_mode": 3}
+
+    owner.set_mode = ack_without_heartbeat
+    monkeypatch.setattr(SitlFlightGuard, "_verify_landing", alter_after_landing)
+    _, run = execute(view)
+    assert run["result"] == "failed", run
+    evidence = run["step_outcomes"][-1]["evidence"]
+    assert evidence["sitl_landing"]["status"] == "verified"
+    assert not evidence["post_landing_standby"]["next_sortie_ready"]
+    assert owner.fake_mode_commands == ([(4, 3)] if failed == "ack_only" else [])
 
 
 def shorten_fake_calibration_window(session, node):

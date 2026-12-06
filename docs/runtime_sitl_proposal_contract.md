@@ -57,6 +57,12 @@ LAND 下发前最多等 20 秒（含等新位速样本），标定至少剩 **56
 
 回执 `landing_calibration.version_changed_from_handoff` 只比较进入返台步骤时和下降入口的版本，`capture_within_hover_window` 只验证采集时窗。兼容字段 `same_as_handoff` 等于版本未变，`renewed_during_hover` 等于版本变化且采集时窗完整；不能用后者的取反推断同一版本。
 
+### 重复架次与只读起飞预检
+
+对显式启用的 simple_recon 单机第二轮批准，只读任务预览和人工确认后的实际 TAKEOFF 守卫各有**一次最多 8 秒**的缓存读取窗口，每 **250 ms**复核；浏览器当前的预览总预算是 20 秒，还需给算法预留最多 10 秒。普通 `GET /api/preflight` 保持即时诊断。只等暂缺的停泊/未解锁证据，不等已知 armed、离地、身份不符、节点忙或运行/批准变化等硬拒绝。只有某次检查中三机证据同时满足原有要求才放行，心跳 2 秒新鲜度、位姿、标定和台位门槛不变。窗口内不申请流、不向飞控发送指令。预览或起飞步骤的 `preflight_wait` 记录预算、实际等待、重试次数和每次心跳/落地状态；确认有效期届满不能用剩余等待预算继续。
+
+已验收同 run 的计划内 LAND（在台、落地且 disarmed）后，只在 UAV-01 仍为 `AUTO_LAND` 且当前身份、会话和位置 epoch 一致时，由 Runtime 请求一次固定的 `AUTO_LOITER`。收到 ACK 仍不算结束，必须观察到严格更新、同身份且仍未解锁的模式心跳。若已在 `AUTO_LOITER` 或 `POSCTL`，不再发模式命令。没有公开切模式、自动 ARM 或自动执行下一架次的入口；独立人工恢复 LAND 不变。落台事实仍在 `sitl_landing`，下次是否可飞单列 `post_landing_standby.next_sortie_ready`，复位未确认时不会冒报下一架次就绪。下一架次仍须重新预览、人工确认和预检。
+
 ### 单机完整落台归档
 
 - 固定 Runtime/仿真/算法提交、批准 SHA、scene/map/world、仿真 `simulation_run_id`、`plan_id` 与执行 `run_id`。保存只读预览、人工确认后的五步终态回执和标定源时间、连续区间、结案剩余预算。若在一个仿真 run 里执行了多个计划，独立轨迹还须按这份回执的时间范围关联到**这次**架次。
