@@ -75,6 +75,37 @@ def test_uav01_round2_preserves_v2_geometry_and_landing_envelope(tmp_path):
         assert trial[key] == base[key]
 
 
+def test_three_serial_policy_deterministically_derives_only_its_trial_envelope(tmp_path):
+    output = tmp_path / "three-serial.json"
+    assert approval.main(["--three-serial-policy", "--output", str(output)]) == 0
+    raw = approval.verify(revision=2, three_serial_policy=True, exported_file=output)
+    assert hashlib.sha256(raw).hexdigest() == "edba49d8cb99337e424be08c05480b231ac38711aed62fda2033837941eb0f8d"
+    base, derived = json.loads(approval.verify(revision=2)), json.loads(raw)
+    assert derived["scope"] == approval.THREE_SERIAL_POLICY_SCOPE
+    assert derived["execution_authorized"] is False
+    assert derived["policy_provenance"] == {
+        "policy_id": "simple_recon_three_serial_v1", "version": "1.0", "basis_sha256": approval.APPROVALS[2][1],
+    }
+    limits = derived["live_conditions"]
+    assert "single_vehicle_trial_node_id" not in limits
+    assert limits["landing_entry_max_return_3d_error_m"] == 0.30
+    for key in ("launch_position_m", "node_id", "task_id"):
+        assert [r[key] for r in derived["routes"]] == [r[key] for r in base["routes"]]
+    for route in derived["routes"]:
+        assert route["steps"][-2]["params"]["arrival_tolerance_m"] == 0.15
+        route["steps"][-2]["params"]["arrival_tolerance_m"] = 0.30
+    assert derived["routes"] == base["routes"]
+    assert {k: v for k, v in limits.items() if k not in {"landing_entry_max_return_3d_error_m", "execution_policy"}} == {
+        k: v for k, v in base["live_conditions"].items() if k not in {"single_vehicle_trial_node_id", "execution_policy"}
+    }
+    with pytest.raises(ValueError, match="pinned_sha256_mismatch"):
+        approval.verify(revision=2, exported_file=output, uav01_round2=True)
+    edited = tmp_path / "edited-three-serial.json"
+    edited.write_bytes(raw.replace(b'"down_m": -10', b'"down_m": -11', 1))
+    with pytest.raises(ValueError, match="pinned_sha256_mismatch"):
+        approval.verify(revision=2, three_serial_policy=True, exported_file=edited)
+
+
 def test_route_not_in_the_algorithm_candidate_and_geometry_review_is_rejected():
     signed = json.loads(approval.verify())
     fixtures = approval.REPO_ROOT / approval.FIXTURES

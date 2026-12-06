@@ -10,6 +10,7 @@ import urllib.request
 from typing import Any
 
 TRIAL_CALIBRATION_SCOPE = "sitl_uav01_round2"
+THREE_SERIAL_CALIBRATION_SCOPE = "sitl_three_serial_v1"
 TRIAL_CALIBRATION_TTL_MS = 300000
 
 try:
@@ -76,7 +77,8 @@ def publish(api_base: str, evidence: dict[str, Any], *, kind: str = "simulation"
         details = evidence.get("evidence")
         fixed = details.get("fixed_translation") if isinstance(details, dict) else None
         authorization = fixed.get("authorization") if isinstance(fixed, dict) else None
-        if (isinstance(authorization, dict) and authorization.get("scope") == TRIAL_CALIBRATION_SCOPE
+        if (isinstance(authorization, dict)
+                and authorization.get("scope") in (TRIAL_CALIBRATION_SCOPE, THREE_SERIAL_CALIBRATION_SCOPE)
                 and re.fullmatch(r"[a-f0-9]{64}", str(authorization.get("approval_sha256", "")))):
             max_ttl_ms = TRIAL_CALIBRATION_TTL_MS
     payload = prepare_publication(evidence, max_ttl_ms=max_ttl_ms)
