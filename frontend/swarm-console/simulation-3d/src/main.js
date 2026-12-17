@@ -28,6 +28,7 @@ import { createCityScene } from "./city-scene.js";
 import { CITY_VIEWS } from "./city-layout.js";
 import {
   createIcons,
+  Sun, Sunset, Moon, Store, Waves, Landmark, Scan, Maximize2, Minimize2, Orbit,
   Building2,
   Map,
   Layers,
@@ -219,12 +220,17 @@ function positionToWorld(position) {
 const campusScene = createCampusScene(viewer, (position) =>
   enuToWorld(position[0], position[1], position[2]),
 );
-const cityScene = createCityScene(viewer, missionFrame, (p) =>
-  enuToWorld(...p),
-);
+let cityScene;
+function showCity(visible) {
+  if (!cityScene && visible) {
+    cityScene = createCityScene(viewer, missionFrame, p => enuToWorld(...p));
+    const { buildings, trees } = cityScene.stats;
+    document.querySelector("#city-statistics").textContent =
+      `${buildings.toLocaleString()} 栋建筑 · ${trees.toLocaleString()} 株乔木（含远景）`;
+  }
+  cityScene?.setVisible(visible);
+}
 const referenceScene = createReferenceScene(viewer, p => Matrix4.multiplyByPoint(reconFrame, new Cartesian3(...p), new Cartesian3()));
-document.querySelector("#city-statistics").textContent =
-  `${cityScene.stats.buildings} 栋建筑 · ${cityScene.stats.trees.toLocaleString()} 株乔木 · 10.08 km²`;
 const vehicleLayer = new VehicleLayer(viewer, positionToWorld);
 const demoFeed = new DemoVehicleFeed();
 const embedded = window.parent !== window;
@@ -616,6 +622,7 @@ function useDemo({ sceneId = activeSceneId === "campus" ? "campus" : "city", aut
   runtimePoller.stop();
   discoverLive = auto;
   snapshotState.activateDemo();
+  focusButton.hidden = sceneId !== "city";
   if (activeSceneId !== sceneId || sceneLoadGeneration === 0) void loadScene(sceneId);
   cancelGotoTarget();
   elements.gotoArmed.checked = false;
@@ -691,7 +698,7 @@ function receiveLightweightReplay(payload) {
 }
 
 function updateDemo(clock, force = false) {
-  if (snapshotState.mode !== "demo" || (lightweightOnly && !cityReplay && !force)) return;
+  if (!sceneLoadGeneration || snapshotState.mode !== "demo" || (lightweightOnly && !cityReplay && !force)) return;
   const elapsed = JulianDate.secondsDifference(clock.currentTime, startTime);
   if (!force &&
     lastDemoUpdateSeconds >= 0 &&
@@ -762,8 +769,10 @@ async function loadScene(sceneId) {
     viewer.scene.primitives.remove(activeTileset);
     activeTileset = undefined;
   }
+  setScenic(false);
+  focusButton.hidden = definition.kind !== "city" || snapshotState.mode !== "demo";
   campusScene.setVisible(definition.kind === "campus");
-  cityScene.setVisible(definition.kind === "city");
+  showCity(definition.kind === "city");
   referenceScene.setVisible(definition.kind === "reference");
   document.querySelector("#map-datum").textContent = definition.kind === "reference"
     ? "simple_recon_v0_1 · 局部参考面 · 未地理配准"
@@ -850,7 +859,10 @@ async function focusScene() {
 function focusCityView(id) {
   const view = CITY_VIEWS[id];
   if (!view || activeSceneId !== "city") return;
+  setOrbit(false);
+  orbitButton.hidden = !["city","downtown","atlas","skyline"].includes(id);
   activeViewId = id;
+  scenicView.value = id;
   followEnabled = false;
   elements.followButton.classList.remove("active");
   viewer.trackedEntity = undefined;
@@ -859,7 +871,7 @@ function focusCityView(id) {
     new HeadingPitchRange(
       CesiumMath.toRadians(view.heading),
       CesiumMath.toRadians(view.pitch),
-      view.range,
+      view.range * Math.max(1, Math.min(1.45, viewer.canvas.clientWidth / viewer.canvas.clientHeight / 1.63)),
     ),
   );
   document.querySelectorAll("[data-view]").forEach((button) => {
@@ -870,8 +882,63 @@ function focusCityView(id) {
   viewer.scene.requestRender();
 }
 
+const shell = document.querySelector(".simulation-shell");
+const focusButton = document.querySelector("#focus-map");
+const scenicView = document.querySelector("#scenic-view");
+const lighting = document.querySelector(".city-light");
+const skyPresets = { day: 0, dusk: .5, night: 1 };
+for (const [id, view] of Object.entries(CITY_VIEWS)) {
+  scenicView.add(new Option(view.label, id));
+}
+scenicView.addEventListener("change", () => focusCityView(scenicView.value));
+
+const orbitButton = document.querySelector("#city-orbit");
+let stopOrbit;
+function setOrbit(enabled) {
+  stopOrbit?.();
+  stopOrbit = undefined;
+  const active = enabled && !orbitButton.hidden && shell.classList.contains("scenic");
+  orbitButton.setAttribute("aria-pressed", String(active));
+  orbitButton.title = active ? "停止环拍" : "环拍";
+  if (!active) return;
+  let previous = performance.now();
+  stopOrbit = viewer.scene.preRender.addEventListener(() => {
+    const now = performance.now();
+    const dt = Math.min(100, now - previous);
+    previous = now;
+    viewer.camera.rotateRight(CesiumMath.toRadians(dt * .0035));
+  });
+}
+orbitButton.addEventListener("click", () => setOrbit(!stopOrbit));
+for (const event of ["pointerdown", "wheel"])
+  viewer.canvas.addEventListener(event, () => setOrbit(false), {passive:true});
+function setScenic(value) {
+  if (value && (snapshotState.mode !== "demo" || activeSceneId !== "city")) return;
+  if (shell.classList.contains("scenic") === value) return;
+  setOrbit(false);
+  shell.classList.toggle("scenic", value);
+  focusButton.setAttribute("aria-pressed", String(value));
+  focusButton.title = value ? "退出观景" : "城市观景";
+  focusButton.setAttribute("aria-label", focusButton.title);
+  if (value) orbitButton.before(lighting);
+  else document.querySelector(".map-layers").before(lighting);
+}
+function setLighting(id) {
+  if (!Object.hasOwn(skyPresets,id)) return;
+  cityScene.setTwilight(skyPresets[id]);
+  for (const button of lighting.querySelectorAll("button"))
+    button.setAttribute("aria-pressed", String(button.dataset.sky === id));
+}
+lighting.querySelectorAll("button").forEach(button =>
+  button.addEventListener("click", () => setLighting(button.dataset.sky)));
+focusButton.addEventListener("click", () => setScenic(!shell.classList.contains("scenic")));
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape") setScenic(false);
+});
+
 createIcons({
   icons: {
+    Sun, Sunset, Moon, Store, Waves, Landmark, Scan, Maximize2, Minimize2, Orbit,
     Building2,
     Map,
     Layers,
@@ -1510,6 +1577,21 @@ window.addEventListener("beforeunload", () => runtimePoller.stop());
 
 if (planPreviewEnabled || requestedMode === "live") {
   useLive();
+} else if (embedded && !requestedMode) {
+  // Let the parent answer simulation-ready before building the much heavier city.
+  // A fresh parent pose or an explicit scene/source selection wins over this timer.
+  discoverLive = true;
+  snapshotState.activateDemo();
+  window.setTimeout(() => {
+    if (discoverLive && !sceneLoadGeneration) useDemo({ auto: true });
+  }, 250);
 } else {
   useDemo({ auto: !lightweightOnly && requestedMode !== "demo" });
+  if (requestedMode === "demo" && !embedded) {
+    const id = queryParameters.get("view");
+    if (Object.hasOwn(CITY_VIEWS, id)) focusCityView(id);
+    setLighting(queryParameters.get("sky"));
+    setScenic(queryParameters.get("focus") === "1");
+    setOrbit(queryParameters.get("orbit") === "1");
+  }
 }

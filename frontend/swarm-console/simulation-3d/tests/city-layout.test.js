@@ -10,6 +10,19 @@ import {
   terrainHeight,
 } from "../src/city-layout.js";
 import { buildCityGeometry } from "../src/city-geometry.js";
+import { landscape, marketSigns } from "../src/waterfront.js";
+import { paint } from "../src/city-materials.js";
+
+test("scenic terrain keeps the campus datum and the tower stays outside the modelled blocks", () => {
+  const { elevation } = landscape();
+  assert.equal(elevation(0, 0), -2);
+  assert.ok(elevation(-1800, -500) < -3);
+  const [x, y] = CITY_VIEWS.downtown.target;
+  for (const b of createCityLayout().buildings)
+    assert.ok(Math.abs(x-b.x)>78+b.width/2 || Math.abs(y-b.y)>67+b.depth/2);
+  for (const {position:[east,north]} of marketSigns)
+    assert.ok(north < -310 && north > riverNorth(east)+100);
+});
 
 test("city layout is deterministic and preserves the mission footprint and river", () => {
   const layout = createCityLayout();
@@ -45,6 +58,11 @@ test("all named views stay inside the city and retain the campus origin", () => 
 test("render geometry has finite positions, valid indices and bounded batching", () => {
   const { geometries, stats } = buildCityGeometry();
   assert.ok(stats.trees > 1000);
+  assert.ok(stats.buildings > 1000);
+  const crown = geometries.find(b => b.color === paint.crowns[1]).geometry;
+  crown.computeBoundingBox();
+  assert.equal(crown.boundingBox.max.z, 464);
+  assert.ok(geometries.some(b => b.color === paint.sky));
   assert.ok(geometries.length < 60);
   assert.deepEqual(
     new Set(geometries.map((b) => b.layer)),

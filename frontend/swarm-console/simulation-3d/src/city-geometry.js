@@ -20,21 +20,18 @@ import {
   terrainHeight,
 } from "./city-layout.js";
 
+import { paint } from "./city-materials.js";
+import { addWaterfront, landscape } from "./waterfront.js";
+
 const P = {
-  land: "#9cab91",
-  hill: "#68865b",
-  pavement: "#c3c7c0",
-  road: "#49565b",
+  ...paint,
+  pavement: paint.paving,
+  road: paint.asphalt,
   edge: "#9ba9a5",
   line: "#e8e6cd",
-  water: "#4f9ead",
-  bank: "#92ad83",
-  glass: ["#577e8d", "#688e9e", "#7598a8", "#4e7082"],
-  wall: ["#c5c9c4", "#b2b9b9", "#d8d9ce", "#a5afb3"],
-  brick: ["#a67c69", "#b3917a", "#c0a18a", "#a38e7f"],
-  window: "#476975",
-  roof: "#87989b",
-  green: ["#507b4e", "#648947", "#7a994f", "#3e6d55"],
+  bank: paint.meadow,
+  wall: paint.homes,
+  green: paint.canopy,
   bark: "#786b56",
   rail: "#d3d8d3",
   accent: "#dfaf54",
@@ -153,13 +150,12 @@ export function buildCityGeometry() {
   const terrain = new BufferGeometry(),
     points = [],
     indices = [];
-  const nx = 90,
-    ny = 70;
+  const { xs, ys, elevation } = landscape();
+  const nx = xs.length-1, ny = ys.length-1;
   for (let j = 0; j <= ny; j++)
     for (let i = 0; i <= nx; i++) {
-      const x = -1800 + i * 40,
-        y = -1400 + j * 40;
-      points.push(x, y, terrainHeight(x, y) - 2);
+      const x = xs[i], y = ys[j];
+      points.push(x, y, elevation(x,y));
       if (i && j) {
         const k = j * (nx + 1) + i;
         indices.push(k - nx - 2, k - nx - 1, k, k - nx - 2, k, k - 1);
@@ -169,10 +165,14 @@ export function buildCityGeometry() {
   terrain.setIndex(indices);
   terrain.computeVertexNormals();
   add("terrain", P.land, terrain);
-  const riverPoints = Array.from({ length: 91 }, (_, i) => [
+  const sky = new BoxGeometry(60000, 60000, 60000);
+  sky.scale(-1,1,1);
+  add("terrain", paint.sky, sky);
+  box("terrain", P.water, -12750, 0, -6, 22500, 36000, 3);
+  const riverPoints = Array.from({ length: 138 }, (_, i) => [
     -1800 + i * 40,
     riverNorth(-1800 + i * 40),
-    0.4,
+    0.40,
   ]);
   ribbon(
     "terrain",
@@ -252,6 +252,7 @@ export function buildCityGeometry() {
           const px = x + side * 11,
             py = river + offset;
           cylinder("transport", P.wall[2], px, py, 0, 2.3, 58, 1.7);
+          cylinder("transport", P.whiteLight, px, py, 58, 1.8, 1.4);
           for (let cable = -5; cable <= 5; cable++)
             line(
               "transport",
@@ -290,7 +291,7 @@ export function buildCityGeometry() {
   for (const offset of [-15, 0, 15])
     ribbon(
       "transport",
-      offset === 0 ? P.accent : P.rail,
+      offset === 0 ? P.accent : P.amber,
       express.map(([x, y, z]) => [x, y + offset, z + 0.7]),
       0.6,
     );
@@ -323,7 +324,7 @@ export function buildCityGeometry() {
   for (const block of blocks) {
     box(
       "terrain",
-      block.park ? "#81a269" : P.pavement,
+      block.park ? P.bank : P.pavement,
       block.x,
       block.y,
       -0.4,
@@ -368,7 +369,7 @@ export function buildCityGeometry() {
           : P.wall[v];
     box("buildings", P.roof, x, y, 0.1, w + 5, d + 5, 3);
     box("buildings", wall, x, y, 3, w, d, h);
-    box("buildings", P.wall[2], x, y, h + 3, w + 1.5, d + 1.5, 1.5);
+    box("buildings", P.roof, x, y, h + 3, w + 1.5, d + 1.5, 1.5);
     box(
       "buildings",
       P.roof,
@@ -379,31 +380,23 @@ export function buildCityGeometry() {
       d * 0.45,
       4 + v,
     );
-    const step = b.style === "glass" ? 8 : 6;
-    for (let z = 7; z < h; z += step) {
-      const band = b.style === "glass" ? P.wall[v] : P.window;
-      const bh = b.style === "glass" ? 0.65 : 2.4;
-      for (const side of [-1, 1]) {
-        box(
-          "buildings",
-          band,
-          x,
-          y + side * (d / 2 + 0.06),
-          z,
-          w - 3,
-          0.16,
-          bh,
-        );
-        box(
-          "buildings",
-          band,
-          x + side * (w / 2 + 0.06),
-          y,
-          z,
-          0.16,
-          d - 3,
-          bh,
-        );
+    if (b.style === "glass") {
+      const top = h + 9 + v;
+      if (v === 1 || v === 3)
+        box("buildings", wall, x, y, top - 4, w*.68, d*.7, h*.12);
+      for (const side of [-1,1]) {
+        box("buildings", v % 2 ? P.amber : P.whiteLight, x, y+side*d*.5, h+3.5, w, 1.3, .8);
+        if (v === 0) box("buildings", P.whiteLight, x+side*w*.5, y-d*.5, 5,.9,.9,h-2);
+      }
+    } else {
+      cylinder("buildings", P.rail, x-w*.25, y+d*.18,h+4.5,1.6,3.3);
+      for (let i=-1;i<=1;i++) {
+        box("buildings",P.solar,x+i*4,y-d*.34,h+4.6,3.4,4,.4);
+      }
+      for (const side of [-1,1]) {
+        const px = x+side*(w/2+4);
+        box("buildings", P.brick[v], px,y,0,7,d*.84,7+v*3);
+        if (v === 1) tree(px+side*5,y,0,.6);
       }
     }
     for (const side of [-1, 1]) {
@@ -476,8 +469,24 @@ export function buildCityGeometry() {
     box("terrain", P.line, stadiumX + x, stadiumY, 0.95, 0.3, 145, 0.03);
   for (const y of [-72, 0, 72])
     box("terrain", P.line, stadiumX, stadiumY + y, 0.95, 84, 0.3, 0.03);
-  box("buildings", P.wall[2], stadiumX - 94, stadiumY, 0, 18, 124, 8);
-  box("buildings", P.roof, stadiumX - 94, stadiumY, 8, 24, 128, 1);
+  for (let i = 0; i < 64; i++) {
+    const angle = i*Math.PI/32;
+    const x = Math.cos(angle), y = Math.sin(angle);
+    const tangent = Math.atan2(132*x,-92*y);
+    const height = 8+12*x*x;
+    const span = Math.hypot(132*x,92*y)*.103;
+    for (let tier = 0; tier < 4; tier++) {
+      box("buildings", tier%2 ? P.roof : P.glass[0], stadiumX+x*(81+tier*5),
+        stadiumY+y*(121+tier*5), 0, span, 6, height*(tier+1)*.25,tangent);
+    }
+    box("buildings",P.rail,stadiumX+x*95,stadiumY+y*135,height,span,18,1,tangent);
+    box("buildings",P.whiteLight,stadiumX+x*86,stadiumY+y*126,height-.35,span,1.2,.7,tangent);
+  }
+  for(const x of [-1,1]) for(const y of [-1,1]) {
+    const px=stadiumX+82*x, py=stadiumY+100*y;
+    cylinder("buildings",P.rail,px,py,0,.8,33,.45);
+    box("buildings",P.whiteLight,px,py,33,7,3,2);
+  }
 
   // Forest is elevation-aware and cannot intrude into mission streets.
   for (let i = 0; i < 1350; i++) {
@@ -586,6 +595,7 @@ export function buildCityGeometry() {
     );
   }
 
+  const scenicCount = addWaterfront({ add, box, line, cylinder, ribbon, tree });
   const geometries = [];
   for (const batch of batches.values()) {
     const geometry = mergeGeometries(batch.parts, false);
@@ -598,7 +608,7 @@ export function buildCityGeometry() {
   return {
     geometries,
     stats: {
-      buildings: buildings.length + campusBuildings.length + specialBuildings,
+      buildings: buildings.length + campusBuildings.length + specialBuildings + scenicCount,
       trees: treeCount,
       bridges: CITY.bridgeX.length,
       areaKm2: 10.08,

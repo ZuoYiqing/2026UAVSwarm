@@ -1,6 +1,6 @@
 # UAVSwarm Simulation 3D
 
-独立的 CesiumJS 三维仿真子应用。当前默认场景是完全离线的虚构青岚市，范围为
+独立的 CesiumJS 三维仿真子应用。离线虚构青岚市的核心街区范围为
 3.6 km × 2.8 km，包含商务楼群、住宅街区、河道、桥梁、高架及匝道、体育场、公园、山地森林，
 以及原点附近的无人系统园区、机库、跑道和停机坪。页面中的载具由统一快照接口动态创建和删除，
 不是写死为固定的三架无人机。
@@ -9,7 +9,7 @@
 
 - CesiumJS `1.143.0`，可在无公网环境运行；
 - 默认青岚市，保留独立任务园区与 3D Tiles 1.1/1.0 兼容性样例；
-- 城市、园区、商务区、滨河立交、山地五个视点，独立建筑、交通、绿植与标注图层；
+- [青岚市 · 台北印象](docs/QINGLAN_WATERFRONT_ZH-CN.md)：九个视点，日间、日落、夜景，观景环拍及独立建筑、交通、绿植与标注图层；
 - 可选阴影，窄屏场景/遥测面板，缩放与朝北操作；
 - 多旋翼、固定翼、垂直起降固定翼、无人车等混合平台；
 - 根据完整状态快照动态增删载具、更新姿态、位置、遥测和 Agent 状态；
@@ -112,6 +112,8 @@ C:\Users\m1360\Downloads\3d-tiles-samples-main.zip
 
 它们位于 `public/tiles/`，仅用于验证 3D Tiles 1.1 和 1.0 加载能力。
 默认城市没有下载地图、纹理或建筑数据，不需要 Cesium ion Token 或公网 CDN。
+滨海景观和云竹塔位于 `src/waterfront.js`，光照材质位于 `src/city-materials.js` 和
+`src/city.frag.glsl`。新增景物仅作展示，不在任务目录或物理碰撞地图中。
 `src/city-layout.js` 定义可重复生成的布局与视点，`src/city-geometry.js` 使用 Three.js
 构建几何并按图层/材质合批，`src/city-scene.js` 将其交给 Cesium Primitive 渲染。
 只有 Cesium 管理相机和画布，不存在第二套叠加的 Three.js 渲染器。
