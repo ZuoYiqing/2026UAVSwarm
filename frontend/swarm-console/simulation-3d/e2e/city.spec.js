@@ -98,6 +98,50 @@ test("city views, layers and explicit demo rendering", async ({
   expect(externalRequests).toEqual([]);
 });
 
+test("Taipei-inspired scenery stays local, changes lighting and stops orbit on exit", async ({ page }, testInfo) => {
+  const requests = [];
+  page.on("request", request => {
+    if (request.url().includes("/api/")) requests.push(request.url());
+  });
+  const errors = [];
+  page.on("pageerror", e => errors.push(e.message));
+  await page.goto("/?mode=demo&focus=1&view=downtown&sky=dusk&orbit=1");
+  const orbit = page.locator("#city-orbit");
+  await expect(orbit).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".layer-panel")).toBeHidden();
+  await expect(page.locator("#scenic-view")).toHaveValue("downtown");
+  await verifyCanvas(page, testInfo, "tower-sunset");
+  const sky = async () => {
+    const pixels = PNG.sync.read(await page.screenshot({clip:{ x:450,y:50,width:400,height:60 }}));
+    let light = 0;
+    for (let i=0;i<pixels.data.length;i+=4) light += pixels.data[i];
+    return light / (pixels.width * pixels.height);
+  };
+  await page.mouse.click(700, 410);
+  await expect(orbit).toHaveAttribute("aria-pressed","false");
+  const dusk = await sky();
+  await page.locator('[data-sky="night"]').click();
+  await expect.poll(sky).toBeLessThan(dusk - 25);
+  for (const id of ["market", "skyline", "harbor", "atlas"]) {
+    await page.selectOption("#scenic-view", id);
+    await verifyCanvas(page, testInfo, id);
+  }
+  await page.setViewportSize({width:390,height:844});
+  await page.selectOption("#scenic-view", "downtown");
+  await verifyCanvas(page, testInfo, "mobile-night");
+  const toolbar = await page.locator(".scenic-tools").boundingBox();
+  expect(toolbar.x).toBeGreaterThanOrEqual(0);
+  expect(toolbar.x+toolbar.width).toBeLessThanOrEqual(390);
+  await orbit.click();
+  expect(requests).toEqual([]);
+  await page.evaluate(() => window.SwarmSimulationBridge.useLive());
+  await expect(page.locator("#scene-select")).toHaveValue("recon");
+  await expect(orbit).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator("#focus-map")).toBeHidden();
+  await expect(page.locator(".scenic-tools")).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
 test("LIVE bridge preserves frozen telemetry and resumes fresh positions only in recon", async ({
   page,
 }, testInfo) => {

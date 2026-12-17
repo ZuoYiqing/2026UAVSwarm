@@ -554,19 +554,114 @@ button:disabled {
 }
 .view-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
 }
 .view-grid button {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 0 8px;
+  justify-content: center;
+  gap: 3px;
+  padding: 0 2px;
   font-size: 11px;
   min-height: 32px;
 }
-.view-grid button:last-child {
-  grid-column: 1 / -1;
+.city-light {
+  margin-top: 8px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px;
+  padding: 3px;
+  background: #111b1c;
+  border-radius: 5px;
+}
+.city-light button {
+  min-height: 29px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #bbc8c5;
+  font-size: 12px;
+}
+.city-light button[aria-pressed="true"] {
+  background: #47352b;
+  border-color: #af7850;
+  color: #ffce98;
+}
+.city-light button:hover {
+  border-color: #92ad72;
+}
+#city-orbit {
+  width: 38px;
+  flex-shrink: 0;
+  padding: 0;
+  display: grid;
+  place-items: center;
+}
+#city-orbit[aria-pressed="true"] {
+  background: #365943;
+  color: #d9facc;
+  border-color: #92ad72;
+}
+.scenic-tools,
+.scenic :is(.scene-header, .layer-panel, .playback-bar, .mobile-panels, .telemetry-panel),
+.scenic #focus-map svg:first-child,
+#focus-map[aria-pressed="false"] svg:last-child {
+  display: none !important;
+}
+.scenic .scenic-tools {
+  display: flex !important;
+  position: absolute;
+  left: 50%;
+  bottom: 20px;
+  transform: translateX(-50%);
+  gap: 6px;
+  max-width: calc(100% - 20px);
+  padding: 5px;
+  background: #0e191de8;
+  border: 1px solid #cedeed42;
+  border-radius: 6px;
+}
+.scenic-tools select {
+  width: 164px;
+  min-width: 0;
+}
+.scenic-tools .city-light {
+  width: 204px;
+  margin-top: 0;
+  flex-shrink: 0;
+}
+.scenic .map-caption {
+  left: 18px;
+  top: 18px;
+  bottom: auto;
+  right: auto;
+  max-width: calc(100% - 36px);
+  background: #0e191ddb;
+  padding: 7px 12px;
+  border-radius: 4px;
+}
+.scenic .map-caption-coordinate {display: none}
+.scenic .map-caption::before {
+  content: "青岚市 · 轻量仿真";
+  color: #f8d0a5;
+}
+@media (max-width: 480px) {
+  .scenic-tools select {width: 119px}
+  .scenic-tools .city-light {width: 162px}
+  .scenic-tools .city-light button svg {display: none}
+  .scenic .scenic-tools {bottom: 32px}
+  .view-grid button {flex-direction: column; min-height: 48px}
+}
+@media (min-width: 821px) and (max-height: 750px) {
+  .simulation-shell .telemetry-panel {
+    max-height: calc(100% - 372px);
+    overflow: auto;
+  }
 }
 button svg,
 summary svg {

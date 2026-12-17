@@ -44,7 +44,7 @@
                场景，选它载具才能对齐成功。city（青岚市）的物理世界尚未导入，仅作视觉
                参考，因此不做默认。这里显式写 selected —— <select> 在没有 selected
                时默认选第一个选项，若不显式标注，日后调整选项顺序会悄悄改掉默认值。 -->
-          <option value="city">青岚市 · 城市与山林</option>
+          <option value="city">青岚市 · 台北印象</option>
           <option value="campus">无人系统测试园区 · Local</option>
           <option value="recon" selected>simple_recon · 后端任务坐标</option>
           <option value="1.1">3D Tiles 1.1 · Metadata</option>
@@ -69,7 +69,7 @@
               <i data-lucide="crosshair"></i>测试园区
             </button>
             <button type="button" data-view="downtown" aria-pressed="false">
-              <i data-lucide="building-2"></i>商务区
+              <i data-lucide="building-2"></i>云竹塔
             </button>
             <button type="button" data-view="river" aria-pressed="false">
               <i data-lucide="route"></i>滨河立交
@@ -77,6 +77,23 @@
             <button type="button" data-view="hills" aria-pressed="false">
               <i data-lucide="mountain"></i>西岭山林
             </button>
+            <button type="button" data-view="market" aria-pressed="false">
+              <i data-lucide="store"></i>河灯夜市
+            </button>
+            <button type="button" data-view="harbor" aria-pressed="false">
+              <i data-lucide="waves"></i>河口渔港
+            </button>
+            <button type="button" data-view="skyline" aria-pressed="false">
+              <i data-lucide="landmark"></i>天际线
+            </button>
+            <button type="button" data-view="atlas" aria-pressed="false">
+              <i data-lucide="scan"></i>全域俯瞰
+            </button>
+          </div>
+          <div class="city-light" role="group" aria-label="城市光照">
+            <button type="button" data-sky="day" aria-pressed="false"><i data-lucide="sun"></i>日间</button>
+            <button type="button" data-sky="dusk" aria-pressed="true"><i data-lucide="sunset"></i>日落</button>
+            <button type="button" data-sky="night" aria-pressed="false"><i data-lucide="moon"></i>夜景</button>
           </div>
           <details class="map-layers">
             <summary><i data-lucide="layers"></i>地图图层</summary>
@@ -94,7 +111,7 @@
             /></label>
             <label class="switch-row"
               ><span>分区地名</span
-              ><input type="checkbox" data-city-layer="labels" checked
+              ><input type="checkbox" data-city-layer="labels"
             /></label>
             <label class="switch-row"
               ><span>日照阴影</span><input id="shadows-toggle" type="checkbox"
@@ -235,7 +252,16 @@
         </dl>
       </section>
 
+      <nav class="scenic-tools" aria-label="观景视角">
+        <select id="scenic-view" aria-label="观景位置"></select>
+        <button type="button" id="city-orbit" title="环拍" aria-label="环拍" aria-pressed="false">
+          <i data-lucide="orbit"></i>
+        </button>
+      </nav>
       <nav class="map-actions" aria-label="地图操作">
+        <button type="button" id="focus-map" title="城市观景" aria-label="城市观景" aria-pressed="false" hidden>
+          <i data-lucide="maximize-2"></i><i data-lucide="minimize-2"></i>
+        </button>
         <button
           id="north-button"
           type="button"

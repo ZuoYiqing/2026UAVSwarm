@@ -122,7 +122,8 @@ test.describe("主控制台 <-> 三维视图 选择同步", () => {
       const url = route.request().url();
       const json = (body) =>
         route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
-      if (url.includes("/vehicle-snapshot")) return json(snapshot);
+      // Each poll simulates a new sample of the same fleet, not a repeated stale packet.
+      if (url.includes("/vehicle-snapshot")) return json(realSnapshot());
       if (url.includes("/vehicles")) return json(registry);
       if (url.includes("/telemetry/latest")) return json(telemetry);
       if (url.includes("/health")) return json({ status: "ok" });
@@ -160,9 +161,9 @@ test.describe("主控制台 <-> 三维视图 选择同步", () => {
 
     const frame = page.frameLocator("#simulation-frame");
     await expect.poll(
-      async () => frame.locator("#vehicle-select option").count(),
+      () => frame.locator("#vehicle-select option").evaluateAll(options => options.map(o => o.value)),
       { timeout: 30000, intervals: [250, 500] },
-    ).toBeGreaterThan(0);
+    ).toEqual(snapshot.vehicles.map(v => v.id));
 
     return frame;
   }

@@ -83,7 +83,8 @@ test.describe("默认场景与数据匹配", () => {
       const url = route.request().url();
       const json = (body) =>
         route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
-      if (url.includes("/vehicle-snapshot")) return json(snapshot);
+      // Keep the producer fresh across slow browser startup without changing the consumer TTL.
+      if (url.includes("/vehicle-snapshot")) return json(realSnapshot());
       if (url.includes("/vehicles")) return json(registry);
       if (url.includes("/telemetry/latest")) return json(telemetry);
       if (url.includes("/health")) return json({ status: "ok" });
