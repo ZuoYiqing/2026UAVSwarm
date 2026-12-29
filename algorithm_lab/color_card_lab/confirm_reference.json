@@ -1,0 +1,72 @@
+{
+  "design": "23ad1f4",
+  "execution_authorized": false,
+  "files": {
+    "lock.json": "ce5e731b6cb297a1267e3732ccae32cc4e726968e1c12d54b707333f9732b85f",
+    "summary.json": "74fa03a5909a33763601a00eb5920133990af3682ae531336152072b63010823",
+    "diagnostic/findings.json": "700f0abcc960233b6f2476d37471ce56d95daddb643cfe4eca636501ec5546d6"
+  },
+  "order": [
+    "local_finished",
+    "by_deadline",
+    "observed_by_deadline",
+    "verified",
+    "offline_work"
+  ],
+  "funnel": [
+    "offered",
+    "asked",
+    "ready",
+    "confirmed",
+    "delivered",
+    "consumed",
+    "accepted_voluntary",
+    "verified_voluntary",
+    "by_deadline_voluntary",
+    "note_bytes"
+  ],
+  "counts": {
+    "fresh_extended": {
+      "A": [180,156,148,180,0],
+      "B": [202,190,190,202,314],
+      "Cplus": [202,190,190,202,242],
+      "combined": [210,206,198,210,286],
+      "gate": [210,206,198,210,286],
+      "memory": [210,206,206,210,278],
+      "traffic": [202,190,190,202,302]
+    },
+    "fresh_native": {
+      "A": [148,137,133,148,0],
+      "B": [196,191,179,196,201],
+      "Cplus": [195,190,178,195,173],
+      "combined": [196,191,179,196,196],
+      "gate": [197,192,180,197,201],
+      "memory": [196,191,179,196,195],
+      "traffic": [197,192,180,197,201]
+    },
+    "previous_extended": {
+      "A": [180,148,124,180,0],
+      "B": [200,188,188,200,374],
+      "Cplus": [200,188,176,200,290],
+      "combined": [208,204,192,208,334],
+      "gate": [208,204,192,208,346],
+      "memory": [208,204,202,208,338],
+      "traffic": [200,188,188,200,364]
+    },
+    "previous_native": {
+      "A": [159,153,145,159,0],
+      "B": [197,192,181,197,175],
+      "Cplus": [199,194,183,199,147],
+      "combined": [197,192,181,197,171],
+      "gate": [197,192,181,197,175],
+      "memory": [197,192,181,197,171],
+      "traffic": [197,192,181,197,175]
+    }
+  },
+  "precheck": {
+    "fresh_extended": [36,36,28,28,28,16,16,16,16,46192],
+    "fresh_native": [6,4,0,0,0,0,0,0,0,3602],
+    "previous_extended": [36,36,28,28,28,18,18,18,18,46192],
+    "previous_native": [4,3,0,0,0,0,0,0,0,2521]
+  }
+}
