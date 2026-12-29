@@ -342,13 +342,13 @@ function eventTime(timestamp) {
 }
 
 async function syncRuntimeEvents(options = {}) {
-  if (state.auditInFlight || builtInDemo || state.lightweightSimulation) return;
+  if (state.auditInFlight || builtInDemo || runtimeReadsPaused()) return;
   const source = state.apiBaseUrl;
   state.auditInFlight = true;
   try {
     const api = window.SwarmRuntimeApi;
     const [eventRead, replayRead] = await Promise.allSettled([api.events(50), api.replayLast?.(20)]);
-    if (state.apiBaseUrl !== source || state.lightweightSimulation || state.page === "memory") return;
+    if (state.apiBaseUrl !== source || runtimeReadsPaused()) return;
     const payload = eventRead.status === "fulfilled" && Array.isArray(eventRead.value) ? eventRead.value : null;
     const replay = replayRead.status === "fulfilled" && Array.isArray(replayRead.value) ? replayRead.value : null;
     if (payload) state.auditEvents = payload;
@@ -370,7 +370,7 @@ async function syncRuntimeEvents(options = {}) {
 }
 
 async function probeRuntime(options = {}) {
-  if (builtInDemo || state.lightweightSimulation) return;
+  if (builtInDemo || runtimeReadsPaused()) return;
   const source = state.apiBaseUrl;
   state.apiStatus = "checking";
   state.apiLastError = null;
@@ -389,12 +389,12 @@ async function probeRuntime(options = {}) {
     const healthPayload = await window.SwarmRuntimeApi.health();
     if (state.apiBaseUrl !== source || state.lightweightSimulation) return;
     applyApiSuccess("health", healthPayload);
-    if (state.page === "memory") return;
+    if (runtimeReadsPaused()) return;
     await Promise.all([
       syncRuntimeState({ notifyFailure: false }),
       syncRuntimeEvents({ notifyFailure: false }),
     ]);
-    if (state.lightweightSimulation) return;
+    if (runtimeReadsPaused()) return;
     if (options.notifyUser) {
       notify("Runtime API 已连接", state.apiBaseUrl, "green");
     }
@@ -406,7 +406,7 @@ async function probeRuntime(options = {}) {
 }
 
 async function syncRuntimeState(options = {}) {
-  if (builtInDemo || state.lightweightSimulation || state.stateSyncInFlight || !window.SwarmRuntimeApi) return;
+  if (builtInDemo || runtimeReadsPaused() || state.stateSyncInFlight || !window.SwarmRuntimeApi) return;
   const source = state.apiBaseUrl;
   state.stateSyncInFlight = true;
   try {
@@ -428,14 +428,14 @@ async function syncRuntimeState(options = {}) {
     const optional = new Set(["missionProgress", "demoRuntime"]);
     const keys = Object.keys(calls);
     const results = await Promise.allSettled(Object.values(calls));
-    if (state.apiBaseUrl !== source || state.lightweightSimulation || state.page === "memory") return;
+    if (state.apiBaseUrl !== source || runtimeReadsPaused()) return;
     const resultsByKey = Object.fromEntries(keys.map((key, index) => [key, results[index]]));
     const approval = state.sitlApproval;
     const missionProgress = resultsByKey.missionProgress?.value;
     const planToRead = approval && !approval.terminal ? approval.planId : missionProgress?.simulation_run_id ? missionProgress.mission_id : null;
     if (typeof planToRead === "string" && planToRead && api.sitlPlanExecution) {
       [resultsByKey.sitlPlanExecution] = await Promise.allSettled([api.sitlPlanExecution(planToRead)]);
-      if (state.apiBaseUrl !== source || state.lightweightSimulation || state.page === "memory") return;
+      if (state.apiBaseUrl !== source || runtimeReadsPaused()) return;
       const observed = resultsByKey.sitlPlanExecution;
       if (approval?.planId === planToRead && !approval.terminal) {
         if (observed.status === "fulfilled") {
@@ -1009,7 +1009,7 @@ function isDemoEvent(entry) {
 function renderPolicyBanner() {
   const slot = document.getElementById("slot-banner");
   if (!slot) return;
-  const notice = state.lightweightSimulation || state.page === "memory" ? null : state.policyBanner;
+  const notice = runtimeReadsPaused() ? null : state.policyBanner;
   const renderKey = notice ? notice.entry.key + ":" + notice.compact : "";
   if (slot.dataset?.notice === renderKey) return;
   if (slot.dataset) slot.dataset.notice = renderKey;
@@ -1747,10 +1747,18 @@ function memoryReplayPage() {
 
 const planningModes = {
   intent: { title: "智能任务规划", example: "巡检东北视觉标记" },
+  drafts: { title: "多轮任务草稿" },
   city: { title: "青岚市轻量仿真", example: "先巡检测控塔，再核对滨河体育场。" },
   sitl: { title: "三机任务规划", example: "三机分区飞抵，悬停后返回并降落。" },
   research: { title: "算法研究与回放" },
 };
+
+let draftWorkspace;
+
+function runtimeReadsPaused() {
+  return state.lightweightSimulation || state.page === "memory"
+    || (state.page === "planning" && state.planningMode === "drafts");
+}
 
 function newTemplateDraft(objective = "") {
   return { objective, inFlight: false, slowHint: "", reply: null, error: null };
@@ -1759,14 +1767,15 @@ function newTemplateDraft(objective = "") {
 // Only the wording survives a workspace switch. An outstanding response belongs to
 // its original draft, even if the operator reopens the same workspace.
 function switchPlanningDraft(mode) {
+  if (state.planningMode === "drafts") draftWorkspace?.leave();
   state.planningObjectives.set(state.planningMode, state.templatePlan.objective);
   resetLightweightSimulation();
   setSitlPreviewDraft();
   setFixturePlanDraft();
   state.planningMode = mode;
   state.templatePlan = newTemplateDraft(state.planningObjectives.get(mode));
-  if (mode === "city") {
-    state.lightweightSimulation = { payload: null, notice: "" };
+  if (mode === "city") state.lightweightSimulation = { payload: null, notice: "" };
+  if (mode === "city" || mode === "drafts") {
     state.sitlHealthCurrent = false;
     if (state.apiStatus === "live") markRuntimeStale();
   }
@@ -1780,18 +1789,18 @@ function runtimePollingRequired() {
 
 function setPlanningMode(mode) {
   if (stageMode || !Object.hasOwn(planningModes, mode)) return;
-  if (mode === "city" && runtimePollingRequired()) {
+  if ((mode === "city" || mode === "drafts") && runtimePollingRequired()) {
     notify("暂不能暂停 Runtime 刷新", "请等待当前请求或执行回执。", "amber");
     return;
   }
-  const leavingCity = state.planningMode === "city" && mode !== "city";
+  const wasPaused = runtimeReadsPaused();
   if (state.planningMode !== mode) {
     if (state.fixturePlan.executing) return;
     switchPlanningDraft(mode);
     state.renderedPage = null;
   }
   setPage("planning");
-  if (leavingCity && state.apiStatus === "checking") probeRuntime();
+  if (wasPaused && !runtimeReadsPaused() && state.apiStatus === "checking") probeRuntime();
 }
 
 function planningPage() {
@@ -1802,7 +1811,11 @@ function planningPage() {
   const header = `${pageTitle("任务规划", "", mode === "city"
     ? '<button class="button" onclick="exitLightweightSimulation()">退出轻量仿真</button>'
     : '<button class="button" onclick="setPage(\'twin\')">查看三维集群态势</button>')}
-    <div class="planning-links" role="group" aria-label="规划工作区">${tabs}</div>`;
+    <div class="planning-links planning-modes" role="group" aria-label="规划工作区">${tabs}</div>`;
+  if (mode === "drafts") {
+    return `<div class="page semantic-planning-page">${header}
+      <div id="task-draft-workspace" class="grid">草稿组件未加载，请检查主控台静态文件。</div></div>`;
+  }
   if (mode === "research") {
     return `<div class="page semantic-planning-page">${header}
       <section class="panel memory-entry">
@@ -3720,6 +3733,14 @@ function renderRegions() {
   if (contentSlot && (pageChanged || !contentSlot.firstElementChild)) {
     contentSlot.innerHTML = route();
     state.renderedPage = state.page;
+    if (state.page === "planning" && state.planningMode === "drafts") {
+      const root = document.getElementById("task-draft-workspace");
+      if (root && window.SwarmTaskDrafts && window.SwarmDraftContract && window.SwarmRuntimeApi?.taskDrafts) {
+        draftWorkspace ||= window.SwarmTaskDrafts.createWorkspace(
+          window.SwarmRuntimeApi.taskDrafts, window.SwarmDraftContract, { esc, badge, panel });
+        draftWorkspace.mount(root);
+      }
+    }
     // 首屏之后立刻做一次局部刷新：切页时数据可能还没到，首屏会渲染成空状态。
     updatePageInPlace();
   } else if (contentSlot) {
@@ -3775,9 +3796,9 @@ function updateVehicleTableInPlace() {
 }
 
 function topbar() {
-  if (state.lightweightSimulation || state.page === "memory") return `
+  if (runtimeReadsPaused()) return `
     <div class="brand"><div class="mark"></div><div class="brand-title">2026UAVSwarm Console</div></div>
-    ${badge(state.page === "memory" ? "离线回放 · 只读" : "轻量仿真", "cyan")}`;
+    ${badge(state.page === "memory" ? "离线回放 · 只读" : state.lightweightSimulation ? "轻量仿真" : "青岚市 · 研究草稿 · 未授权执行", "cyan")}`;
   const api = runtimeApiStatus();
   const dataSource = dataSourceStatus();
   const source = sourceLabel();
@@ -3841,7 +3862,8 @@ function setPage(page) {
     if (state.apiStatus === "live") markRuntimeStale();
   }
   const leavingLightweight = state.lightweightSimulation && page !== "planning" && page !== "twin";
-  if (leavingLightweight) {
+  const leavingDrafts = state.planningMode === "drafts" && page !== "planning";
+  if (leavingLightweight || leavingDrafts) {
     switchPlanningDraft("intent");
   } else if (state.lightweightSimulation && state.page === "twin" && page === "planning") {
     state.lightweightSimulation.payload = null;
@@ -3860,7 +3882,7 @@ function setPage(page) {
   if (page === "memory") {
     window.SwarmTaskMemoryReplay.mount(document.getElementById("memory-replay"), QINGLAN_PREVIEW_CATALOG, { esc, panel, badge });
   }
-  if (leavingLightweight && state.apiStatus === "checking") probeRuntime();
+  if ((leavingLightweight || leavingDrafts) && state.apiStatus === "checking") probeRuntime();
 }
 
 function route() {
@@ -3973,7 +3995,7 @@ app.addEventListener("change", (event) => {
 });
 
 function renderRuntimeUpdate() {
-  if (state.lightweightSimulation) return;
+  if (runtimeReadsPaused()) return;
   if (stageMode && dashboard) {
     renderStage();
     return;
@@ -4059,7 +4081,7 @@ window.addEventListener("message", (event) => {
 });
 
 setInterval(async () => {
-  if (builtInDemo || state.lightweightSimulation || state.page === "memory") return;
+  if (builtInDemo || runtimeReadsPaused()) return;
   if (state.apiStatus === "offline") {
     if (document.activeElement?.matches("input, textarea, select")) return;
     probeRuntime();
@@ -4072,7 +4094,7 @@ setInterval(async () => {
 }, 2000);
 
 setInterval(async () => {
-  if (builtInDemo || state.lightweightSimulation || state.page === "memory") return;
+  if (builtInDemo || runtimeReadsPaused()) return;
   if (state.apiStatus !== "live") return;
   await syncRuntimeEvents({ notifyFailure: false });
   renderRuntimeUpdate();

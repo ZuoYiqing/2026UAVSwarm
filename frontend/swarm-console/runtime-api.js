@@ -122,7 +122,7 @@
     }
 
     if (!response.ok) {
-      const message = payload.error || payload.message || `HTTP ${response.status}`;
+      const message = payload?.error || payload?.message || `HTTP ${response.status}`;
       const error = new Error(`${message} (HTTP ${response.status})`);
       error.kind = "http";
       error.status = response.status;
@@ -148,6 +148,32 @@
       onSlow: opts.onSlow,
     });
   }
+
+  // Drafts use the separate Qinglan process. Only the five methods below construct
+  // paths and bodies; the local session credential stays in POST JSON.
+  async function draftRequest(operation, body, opts) {
+    if (!Object.entries(body).every(([key, value]) => key === "turn" || key === "base_revision"
+      ? Number.isSafeInteger(value) : typeof value === "string")) {
+      throw Object.assign(new Error("草稿请求字段类型无效"), { kind: "draft_request_invalid" });
+    }
+    const path = `/research/task-drafts/${operation}`;
+    if (operation === "preview") return planningPreview(path, body, opts, QINGLAN_PREVIEW_BASE_URL);
+    return request(path, {
+      method: "POST", body, baseUrl: QINGLAN_PREVIEW_BASE_URL, redirect: "error", cache: "no-store",
+    });
+  }
+
+  const taskDrafts = {
+    open: catalogSha256 => draftRequest("open", { catalog_sha256: catalogSha256 }),
+    preview: (sessionId, turn, baseRevision, objective, opts = {}) => draftRequest("preview", {
+      session_id: sessionId, turn, base_revision: baseRevision, objective,
+    }, opts),
+    adopt: (sessionId, baseRevision, proposalId) => draftRequest("adopt", {
+      session_id: sessionId, base_revision: baseRevision, proposal_id: proposalId, decision: "adopt_draft",
+    }),
+    inspect: sessionId => draftRequest("inspect", { session_id: sessionId }),
+    close: sessionId => draftRequest("close", { session_id: sessionId }),
+  };
 
   function isLocalSitlRuntime(baseUrl) {
     try {
@@ -194,6 +220,7 @@
     previewQinglanCity: (objective, opts) => planningPreview(
       "/planner/plan-mission", { objective }, opts, QINGLAN_PREVIEW_BASE_URL
     ),
+    taskDrafts,
     sitlPlanPreview: (objective, opts) => planningPreview("/plans/preview", { objective }, opts),
     sitlPlanExecution: planId => request(`/plans/execution?plan_id=${encodeURIComponent(planId)}`, { cache: "no-store" }),
     isLocalSitlRuntime,
