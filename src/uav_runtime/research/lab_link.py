@@ -9,6 +9,7 @@ from .safe_json import decode_object
 
 
 _PROFILES = ("clean", "limited", "lossy", "partition", "blackout")
+_PEERS = ("A", "B", "C")
 _NS_PER_MS = 1_000_000
 
 
@@ -16,22 +17,30 @@ class LabLink:
     """One FIFO serializer, no sockets. The inbox heap orders copies by arrival.
 
     Lossy discards one seeded slot per five packets *after* serialization.
-    Partition/blackout sever only A's ground link, discarding even its unread
-    pre-cut backlog. Reordering and duplication are receiver-side effects.
+    Partition/blackout sever the selected ground links, discarding their unread
+    pre-cut backlog. Each direction reorders and duplicates independently after
+    recovery; even a whole-team cut leaves one shared serializer and byte count.
     No real network framing, congestion control, propagation or radio model.
     """
 
-    def __init__(self, profile: str, seed: int):
+    def __init__(self, profile: str, seed: int, *, cut: str = "A"):
         if profile not in _PROFILES or type(seed) is not int or seed < 0:
             raise ValueError("invalid_link_profile")
+        outage = profile in ("partition", "blackout")
+        if cut not in (*_PEERS, "all") or (not outage and cut != "A"):
+            raise ValueError("invalid_link_cut")
         self.profile = profile
         self.seed = seed
+        self.cut = cut
         self.bitrate_bps = 5_000_000 if profile == "clean" else 500_000
         self.log: list[dict] = []
         self._clock_ms = 0
         self._free_ns = 0
         self._pending = []
-        self._recovery = {"A": 0, "G": 0}
+        self._recovery = {
+            direction: 0 for peer in _PEERS if outage and cut in (peer, "all")
+            for direction in ((peer, "G"), ("G", peer))
+        }
         self._bytes = self._delivered_bytes = 0
         self._dropped = self._duplicates = self._delivered = 0
 
@@ -46,8 +55,7 @@ class LabLink:
         return int.from_bytes(digest, "big") % 5 == slot
 
     def send(self, now_ms: int, src: str, dst: str, message: dict) -> None:
-        if not (src == "G" and dst in ("A", "B", "C")
-                or dst == "G" and src in ("A", "B", "C")):
+        if not (src == "G" and dst in _PEERS or dst == "G" and src in _PEERS):
             raise ValueError("invalid_lab_route")
         raw = json.dumps(message, sort_keys=True, ensure_ascii=False, allow_nan=False,
                          separators=(",", ":")).encode("utf-8")
@@ -60,7 +68,7 @@ class LabLink:
                   "drop_reason": None, "due_ms": [], "seen_ms": []}
         self.log.append(record)
         self._bytes += len(raw)
-        subject = "A" in (src, dst) and self.profile in ("partition", "blackout")
+        subject = (src, dst) in self._recovery
         if subject and now_ms >= 1000 and (self.profile == "blackout" or now_ms < 4000):
             record["drop_reason"] = "disconnected"
             self._dropped += 1
@@ -79,10 +87,10 @@ class LabLink:
 
         offsets = (0,)
         if subject and now_ms >= 4000:
-            if self._recovery[src] % 4 == 0:
+            if self._recovery[src, dst] % 4 == 0:
                 offsets = (300, 450)
                 self._duplicates += 1
-            self._recovery[src] += 1
+            self._recovery[src, dst] += 1
         for delay in offsets:
             due = (finish + _NS_PER_MS - 1) // _NS_PER_MS + delay
             record["due_ms"].append(due)
@@ -94,8 +102,7 @@ class LabLink:
         while self._pending and self._pending[0][0] <= now_ms:
             _, index, src, dst, raw = heappop(self._pending)
             record = self.log[index]
-            if ("A" in (src, dst) and self.profile in ("partition", "blackout")
-                    and record["sent_ms"] < 1000 <= now_ms):
+            if (src, dst) in self._recovery and record["sent_ms"] < 1000 <= now_ms:
                 record["drop_reason"] = "cut_backlog"
                 self._dropped += 1
                 continue

@@ -93,6 +93,54 @@ def test_recovery_reorder_and_duplicate_has_no_implicit_replay():
     _check(link)
 
 
+@pytest.mark.parametrize("profile", ["partition", "blackout"])
+@pytest.mark.parametrize("cut", ["A", "B", "C", "all"])
+def test_selective_and_team_cut_filters_backlog_both_ways_then_recovers_per_direction(profile, cut):
+    link = LabLink(profile, 7, cut=cut)
+    routes = [(src, dst) for peer in "ABC" for src, dst in (("G", peer), (peer, "G"))]
+    severed = [route for route in routes if cut == "all" or cut in route]
+    intact = [route for route in routes if route not in severed]
+
+    def burst(now, n):
+        for src, dst in routes:
+            link.send(now, src, dst, {"n": n})
+
+    def expect(paths, n):
+        return [(src, dst, {"n": n}) for src, dst in paths]
+
+    burst(900, 0)  # still in the unread inbox when the outage starts
+    burst(1000, 1)
+    assert link.receive(1100) == expect(intact, 0) + expect(intact, 1)
+    burst(3999, 2)
+    burst(4000, 3)
+    assert link.receive(4100) == expect(intact, 2) + expect(intact, 3)
+    burst(4100, 4)
+    if profile == "partition":
+        # G→A, G→B and G→C must not share one recovery counter.
+        assert link.receive(4200) == expect(routes, 4)
+        assert link.receive(4400) == expect(severed, 3)
+        assert link.receive(4500) == expect(severed, 3)
+        assert link.stats()["duplicates"] == len(severed)
+        assert link.stats()["dropped"] == 3 * len(severed)
+    else:
+        assert link.receive(12000) == expect(intact, 4)
+        assert link.stats()["duplicates"] == 0
+        assert link.stats()["dropped"] == 5 * len(severed)
+    assert link.stats()["queued"] == 0
+    assert link.stats()["sent"] == 30
+    assert link.stats()["bytes"] == 30 * 7
+    _check(link)
+
+
+@pytest.mark.parametrize("profile,cut", [
+    ("clean", "B"), ("limited", "C"), ("lossy", "all"), ("partition", "G"),
+    ("blackout", "AB"), ("partition", None), ("blackout", ["A", "B"]),
+])
+def test_invalid_outage_selection_is_not_silently_ignored(profile, cut):
+    with pytest.raises(ValueError, match="invalid_link_cut"):
+        LabLink(profile, 0, cut=cut)
+
+
 def test_stratified_loss_is_seeded_reproducible_and_costs_bandwidth():
     def replay(seed):
         link = LabLink("lossy", seed)
