@@ -1,0 +1,45 @@
+{
+  "schema": "distributed-research-trace-v1",
+  "mode": "isolated_fake",
+  "execution_authorized": false,
+  "manifest": {
+    "experiment_id": "demo-link-assumptions",
+    "run_id": "continue-01",
+    "case_id": "lost-owner",
+    "seed": 17,
+    "task_id": "sort-cards",
+    "revision": 3,
+    "unit_id": "blue",
+    "initial_owner": "A",
+    "owner_epoch": 1,
+    "source": "fictional_logical_work",
+    "clock": "relative_ms",
+    "disconnect_semantics": "local_progress_possible",
+    "algorithm_id": "example-only",
+    "history_id": null
+  },
+  "events": [
+    {"id":"a1","node":"A","store_id":"a-0","seq":1,"owner_epoch":1,"at_ms":0,"kind":"accepted"},
+    {"id":"g1","node":"G","store_id":"g-0","seq":1,"owner_epoch":1,"at_ms":500,"kind":"link_missing","subject":"A"},
+    {"id":"a2","node":"A","store_id":"a-0","seq":2,"owner_epoch":1,"at_ms":600,"kind":"local_progress"},
+    {"id":"a3","node":"A","store_id":"a-0","seq":3,"owner_epoch":1,"at_ms":750,"kind":"local_result","result_id":"blue-1"},
+    {"id":"g2","node":"G","store_id":"g-0","seq":2,"owner_epoch":1,"at_ms":1100,"kind":"link_restored","subject":"A"}
+  ],
+  "deliveries": [
+    {"observer":"G","event_id":"a1","seen_ms":20},
+    {"observer":"G","event_id":"g1","seen_ms":500},
+    {"observer":"G","event_id":"g2","seen_ms":1100},
+    {"observer":"G","event_id":"a3","seen_ms":1110},
+    {"observer":"G","event_id":"a3","seen_ms":1130},
+    {"observer":"G","event_id":"a2","seen_ms":1200}
+  ],
+  "decision_views": [
+    {"observer":"G","cut_ms":700,"visible_ids":["a1","g1"],"proposal":"suggest_B","ownership":"unknown","active_owner_change":false},
+    {"observer":"G","cut_ms":1150,"visible_ids":["a1","g1","g2","a3"],"proposal":"wait","ownership":"reconciling","active_owner_change":false},
+    {"observer":"G","cut_ms":1210,"visible_ids":["a1","g1","g2","a3","a2"],"proposal":"none","ownership":"reported_terminal","active_owner_change":false}
+  ],
+  "scorer_only": {
+    "verified_results":[{"event_id":"a3","result_id":"blue-1","verified_ms":1300}],
+    "expected":{"count_by_cut":[0,0,0],"verified_final":1,"duplicates":1,"owner_changes":0,"stopped_at_loss":null}
+  }
+}
