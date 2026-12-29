@@ -1,0 +1,174 @@
+{
+  "groups": {
+    "blue_A/covered/far": {
+      "action": "work",
+      "scores": {
+        "release": [
+          8,
+          2,
+          2,
+          8,
+          0
+        ],
+        "wait": [
+          8,
+          4,
+          3,
+          8,
+          0
+        ],
+        "work": [
+          9,
+          6,
+          6,
+          11,
+          -46
+        ]
+      },
+      "support": 13
+    },
+    "blue_A/covered/near": {
+      "action": "wait",
+      "scores": {
+        "release": [
+          4,
+          4,
+          4,
+          4,
+          0
+        ],
+        "wait": [
+          4,
+          4,
+          4,
+          4,
+          0
+        ],
+        "work": [
+          4,
+          4,
+          4,
+          4,
+          -4
+        ]
+      },
+      "support": 4
+    },
+    "blue_A/limited/far": {
+      "action": "wait",
+      "scores": {
+        "release": [
+          5,
+          2,
+          2,
+          5,
+          0
+        ],
+        "wait": [
+          5,
+          3,
+          3,
+          5,
+          0
+        ],
+        "work": [
+          5,
+          3,
+          3,
+          5,
+          -13
+        ]
+      },
+      "support": 8
+    },
+    "ordinary/covered/far": {
+      "action": "work",
+      "scores": {
+        "wait": [
+          4,
+          4,
+          0,
+          4,
+          0
+        ],
+        "work": [
+          4,
+          4,
+          4,
+          8,
+          -40
+        ]
+      },
+      "support": 8
+    },
+    "ordinary/covered/near": {
+      "action": "work",
+      "scores": {
+        "wait": [
+          17,
+          17,
+          17,
+          17,
+          0
+        ],
+        "work": [
+          20,
+          20,
+          20,
+          24,
+          -43
+        ]
+      },
+      "support": 24
+    },
+    "ordinary/limited/far": {
+      "action": "work",
+      "scores": {
+        "wait": [
+          2,
+          2,
+          0,
+          2,
+          0
+        ],
+        "work": [
+          2,
+          2,
+          2,
+          2,
+          -8
+        ]
+      },
+      "support": 4
+    },
+    "ordinary/limited/near": {
+      "action": "wait",
+      "scores": {
+        "wait": [
+          2,
+          2,
+          2,
+          2,
+          0
+        ],
+        "work": [
+          2,
+          2,
+          2,
+          2,
+          -8
+        ]
+      },
+      "support": 4
+    }
+  },
+  "min_support": 3,
+  "rank": [
+    "verified",
+    "by_deadline",
+    "known_by_six",
+    "local_finished",
+    "negative_offline_cost"
+  ],
+  "version": "card-experience-v1"
+}

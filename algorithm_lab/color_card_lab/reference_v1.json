@@ -1,0 +1,43 @@
+{
+  "experiment": "color-card-learning-v1",
+  "execution_authorized": false,
+  "runtime_commit": "1397a31b99727e52bb6c97ee2acdc1dc56e859fb",
+  "baseline_commit": "3a4ea6796f3851ca14fa34a419c584ad11a2426a",
+  "matrix_sha256": "4d7fa0819bb570a5cd07047a23d3f2522abccc5ed89b497331e27e9371ddb27b",
+  "sha256": {
+    "protocol.json": "1d171060a2bd01353c903524294c8e2bded1e1514dfcc5be74f68f0bb134f7ba",
+    "learn/training.json": "44c49b868155b65d31640f1ae0a6e365e6a67d071d34a7c85e9a6c9563947825",
+    "historical/summary.json": "087338540743178be7760b3886a731287d251bd1af7ea4942da1560bff1e7298",
+    "unseen/summary.json": "d77540dce3b9140985f7b0fd4c0500515d34e16115795fd5da22fe2c61dba703",
+    "episode/protocol.json": "5d85b1fe8e7a77af2357f2db939029c3942e29e245fa0569b139e2869552e8f0",
+    "episode/summary.json": "8fae4ce78bcf33ff567ae687ffff1724c1f14eb8757c9157cdfc7b0e42361baa"
+  },
+  "columns": [
+    "local_finished",
+    "by_deadline",
+    "observed_by_deadline",
+    "verified",
+    "offline_work"
+  ],
+  "units_per_arm": 216,
+  "episode_post_hoc": true,
+  "counts": {
+    "historical/summary.json": {
+      "A": [191, 180, 170, 191, 0],
+      "B": [205, 188, 185, 195, 166],
+      "C72": [202, 187, 184, 194, 129]
+    },
+    "unseen/summary.json": {
+      "A": [170, 158, 147, 170, 0],
+      "B": [197, 179, 169, 187, 230],
+      "C0": [170, 158, 147, 170, 0],
+      "C24": [189, 173, 163, 181, 158],
+      "C48": [189, 173, 163, 181, 158],
+      "C72": [190, 174, 166, 182, 175]
+    },
+    "episode/summary.json": {
+      "historical": [205, 188, 185, 195, 140],
+      "unseen": [196, 178, 168, 186, 196]
+    }
+  }
+}
