@@ -1,4 +1,4 @@
-# 第二阶段研究契约 v1（首个隔离复核器已实现）
+# 第二阶段研究契约 v1（离线复核与多节点实验）
 
 要验证的问题：**当各节点只能看到部分消息时，能否分清任务归属、执行事实与观察者的判断，并在消息恢复后给出可复算的解释？**
 
@@ -6,7 +6,14 @@
 本文件不改变 [现有平台自治契约](platform_autonomy_contract_v1.md)。[示例数据](fixtures/runtime_distributed_research_v1.json)
 是可用 [R3 离线入口](runtime_research_review_v1.md) 复算的测试向量，不是实机或通信指标实验。
 
-### 已落地的范围
+### 两类实验不要混用
+
+第二个里程碑：[多节点断联与恢复实验](runtime_link_lab_v1.md) 使用独立的
+`distributed-lab-v1`，从输入生成节点决定、投递和交接，覆盖 D02、D05 的有限情况；
+也可用同一 R3 命令复算。下述 `distributed-research-trace-v1` 仍只接单归属代的旧记录，
+没有放宽原先的拒绝条件。两者均为隔离研究，不能签发任何平台动作。
+
+### 首个复核器已落地的范围
 
 ```powershell
 $env:PYTHONPATH = (Resolve-Path src).Path
