@@ -89,3 +89,28 @@ def test_ground_reply_follows_durable_commit(deployment, tmp_path, monkeypatch):
     with pytest.raises(OSError, match="cannot persist"):
         actor.serve("", False)
     assert calls == ["boot", "receive"]
+
+
+def test_grant_returned_within_one_millisecond_is_accepted_once(deployment, monkeypatch, tmp_path):
+    b = deployment["B"]
+    worker = Worker("B", "green", **b["tasks"]["green"], policy="bounded_local", budget=6)
+    worker.record(0, "accepted")
+    for t in range(1, 7):
+        worker.step(t, ready=True)
+    slots = {"green": worker}
+    hub = pa.Actor(deployment["G"], None, "d" * 32, None)
+    client = pa.Actor(b, None, "a" * 32, tmp_path / "B")
+    grant = dict(kind="grant", key=b["tasks"]["blue"]["key"], unit_id="blue",
+                 store_id="G-0", sent_ms=10,
+                 grant=dict(at_ms=10, from_node="A", to_node="B", owner_epoch=2,
+                            release_seq=3, completed=1, values=[b["tasks"]["blue"]["cards"][0] % 3]))
+    now = [10]
+    monkeypatch.setattr(client, "now", lambda: now[0])
+    monkeypatch.setattr(pa.time, "sleep", lambda seconds: now.__setitem__(0, now[0] + 1))
+    monkeypatch.setattr(pa, "exchange", lambda *args, **kwargs: hub.packet([grant]))
+    endpoint = dict(run_id=b["run_id"], port=0, boot=hub.boot)
+    (tmp_path / "endpoint.json").write_text(pa.json.dumps(endpoint), encoding="ascii")
+    for _ in range(2):
+        assert client.contact(slots, "") == hub.boot
+    assert len(slots["blue"].events) == 1
+    assert slots["blue"].events[0]["at_ms"] == 11

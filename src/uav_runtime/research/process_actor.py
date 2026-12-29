@@ -123,8 +123,9 @@ class Actor:
             if granted and crash_after_grant:
                 os._exit(GRANT_CRASH)  # isolated crash probe: not even one byte of this reply
             feedback = Packets(peer)
+            sent = self.now()
             for ledger in ledgers.values():
-                ledger.feedback(self.now(), feedback)
+                ledger.feedback(sent, feedback)
             replies = [msg for msg in feedback.items
                        if msg["kind"] != "grant" or {"A", "B"} <= fresh_peers]
             return self.packet(replies)
@@ -158,10 +159,14 @@ class Actor:
         for msg in reply["messages"]:
             unit = msg["unit_id"]
             if msg["kind"] == "grant" and self.binding["node"] == "B":
-                # A later poll can retry a same-clock-tick grant.
-                if self.now() > msg["sent_ms"]:
-                    task = self.binding["tasks"]["blue"]
-                    take_over(self.now(), msg, slots, task["key"], task["cards"], self.binding["policy"])
+                # Fast loopback can return in the same monotonic millisecond.
+                # Wait for a real later tick, never synthesize an acceptance time.
+                if msg["sent_ms"] > self.now():
+                    raise ValueError("future_grant")
+                while self.now() == msg["sent_ms"]:
+                    time.sleep(0.001)
+                task = self.binding["tasks"]["blue"]
+                take_over(self.now(), msg, slots, task["key"], task["cards"], self.binding["policy"])
             elif msg["kind"] == "ack" and unit in slots:
                 slots[unit].acknowledge(self.now(), msg)
         return reply["boot_id"]
