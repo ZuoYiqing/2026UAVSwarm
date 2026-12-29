@@ -271,3 +271,35 @@ assert not {"uav_runtime.http.routes", "uav_runtime.runtime.vehicle_registry",
         check=False, capture_output=True, text=True, timeout=10,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_drafts_use_existing_origin_guard_and_do_not_enable_execution(service, monkeypatch):
+    from uav_runtime.research.catalog import QINGLAN_CATALOG_SHA256
+
+    root = "/api/research/task-drafts/"
+    body = {"catalog_sha256": QINGLAN_CATALOG_SHA256}
+    assert request(service, path=root + "open", payload=body)[0] == 404
+    path = Path(__file__).resolve().parents[2] / "frontend/swarm-console/simulation-3d/src/catalogs/qinglan-city-entities-v1.json"
+    app = city.QinglanPreview(path, model=LocalPreviewModel(), enable_task_drafts=True)
+    assert request(app, path=root + "open", origin="https://invalid.example", payload=body)[0] == 403
+    assert request(app, path="/api/plans/execute", payload=body)[0] == 404
+    assert request(app, path=root + "open", payload={**body, "execution_authorized": True})[0] == 400
+    assert request(app, path=root + "open", payload={"catalog_sha256": "0" * 64})[0] == 409
+    status, _, opened = request(app, path=root + "open", payload=body)
+    assert status == 200 and opened["confirmed"]["targets"] == []
+    sid = {"session_id": opened["session_id"]}
+    _, _, proposed = request(app, path=root + "preview", payload={
+        **sid, "turn": 1, "base_revision": 0, "objective": "先巡检测控塔，再核对滨河体育场。"})
+    turn = proposed["turns"][0]
+    assert turn["status"] == "proposed" and not turn["model_called"]
+    assert proposed["revision"] == 0
+    _, _, adopted = request(app, path=root + "adopt", payload={
+        **sid, "proposal_id": turn["proposal_id"], "decision": "adopt_draft", "base_revision": 0})
+    assert adopted["revision"] == 1 and adopted["confirmed"] == turn["candidate"]
+    for reply in (opened, proposed, adopted):
+        assert reply["execution_authorized"] is False and reply["plan"] is None
+    # A separate single-turn preview can still call the model, never the draft engine.
+    monkeypatch.setattr(local_model_preview, "_request_candidate",
+                        lambda *args, **kwargs: '{"t":[1],"r":[],"x":[],"only":false}')
+    assert request(app, payload={"objective": "巡检园区跑道"})[0] == 200
+    assert request(app, path=root + "inspect", payload=sid)[2] == adopted

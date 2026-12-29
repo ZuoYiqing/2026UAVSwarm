@@ -12,6 +12,7 @@ from uav_runtime.http.intent_resolution import resolve_preview_intent
 from uav_runtime.http.local_model_preview import LocalPreviewModel, PREVIEW_PATH
 from uav_runtime.http.model_preview_config import ModelPreviewConfig
 from uav_runtime.http.planner_preview import prepare_plan_preview
+from uav_runtime.research.drafts import DRAFT_PATHS, DraftError, TaskDrafts
 
 
 DEFAULT_PORT = 18767
@@ -57,7 +58,7 @@ def _city_scene(catalog: Any) -> dict[str, Any]:
 class QinglanPreview:
     """Request-independent, operator-supplied catalog; no flight or live state."""
 
-    def __init__(self, catalog_file: Path, *, model: LocalPreviewModel) -> None:
+    def __init__(self, catalog_file: Path, *, model: LocalPreviewModel, enable_task_drafts: bool = False) -> None:
         try:
             with catalog_file.open("rb") as stream:
                 raw = stream.read(MAX_CATALOG_BYTES + 1)
@@ -71,6 +72,7 @@ class QinglanPreview:
             raise ValueError("qinglan_catalog_invalid_json") from exc
         self._scene = _city_scene(catalog)
         self._model = model
+        self.drafts = TaskDrafts(catalog) if enable_task_drafts else None
 
     def preview(self, objective: str) -> dict[str, Any]:
         resolution = resolve_preview_intent(objective, scene_id=_IDENTITY["scene_id"], scene=self._scene)
@@ -119,7 +121,7 @@ def _handler(preview: QinglanPreview) -> type[BaseHTTPRequestHandler]:
             if not self._trusted():
                 self._refuse(403, "qinglan_preview_loopback_required")
                 return False
-            if self.path != PREVIEW_PATH:
+            if self.path != PREVIEW_PATH and not (self.path in DRAFT_PATHS and preview.drafts is not None):
                 self._refuse(404, "qinglan_preview_only")
                 return False
             return True
@@ -155,6 +157,12 @@ def _handler(preview: QinglanPreview) -> type[BaseHTTPRequestHandler]:
             except (ValueError, RecursionError, TimeoutError):
                 self._refuse(400, "invalid_json")
                 return
+            if self.path in DRAFT_PATHS and preview.drafts is not None:
+                try:
+                    self._reply(200, preview.drafts.handle(self.path, payload))
+                except DraftError as exc:
+                    self._refuse(exc.status, str(exc))
+                return
             objective = payload.get("objective") if isinstance(payload, dict) and set(payload) == {"objective"} else None
             if (not isinstance(objective, str) or not 1 <= len(objective) <= MAX_OBJECTIVE_CHARS
                     or not objective.strip() or any(0xD800 <= ord(char) <= 0xDFFF for char in objective)):
@@ -180,9 +188,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--catalog-file", type=Path, required=True, help="Trusted 3D Qinglan City catalog JSON")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument("--enable-task-drafts", action="store_true",
+                        help="Enable isolated, session-local Qinglan rule drafts (no execution)")
     args = parser.parse_args(argv)
     try:
-        preview = QinglanPreview(args.catalog_file, model=LocalPreviewModel(ModelPreviewConfig.from_env(os.environ)))
+        preview = QinglanPreview(args.catalog_file, model=LocalPreviewModel(ModelPreviewConfig.from_env(os.environ)),
+                                 enable_task_drafts=args.enable_task_drafts)
         server = create_server(preview, port=args.port)
     except ValueError as exc:
         parser.error(str(exc))
