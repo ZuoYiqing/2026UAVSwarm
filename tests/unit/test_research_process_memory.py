@@ -6,6 +6,7 @@ import pytest
 
 from uav_runtime.research.lab_protocol import Ground, Worker, take_over
 from uav_runtime.research.process_memory import dump_ground, dump_workers, load_ground, load_workers
+from uav_runtime.research.process_store import Journal
 
 
 class Mailbox:
@@ -49,6 +50,57 @@ def test_worker_preserves_debits_ack_and_independent_copies():
     restored.events[0]["values"].append(1)
     assert w.events[0]["values"] == [] and state == saved
     assert load_workers(_json(saved))["blue"] == w
+
+
+def test_exhausted_worker_cannot_spend_again_after_reopen_and_delayed_ack(tmp_path):
+    w, g = _pair()
+    _send(w, g, 100)
+    box = Mailbox()
+    g.feedback(100, box)
+    old = box.messages[0][-1]
+    w.acknowledge(110, old)
+    w.step(600, ready=True)
+    assert w.budget == 0
+    binding = dict(run_id="one", node="A", store_id="a-store")
+    path = tmp_path / "journal.db"
+    with Journal(path, binding, create=True) as db:
+        db.append(600, "first", "decision", dump_workers({"blue": w}))
+    with Journal(path, binding, create=False) as db:
+        restored = load_workers(db.last["state"])["blue"]
+        restored.acknowledge(1200, old)
+        restored.step(1201, ready=True)
+        assert restored.last_contact == 100 and restored.decision == "wait"
+        assert restored.budget == 0 and restored.events == w.events
+
+
+@pytest.mark.parametrize("tail", ["result", "released"])
+def test_missing_tail_blocks_closure_and_transfer_across_recovery(tail):
+    w, g = _pair(cards=[4, 5])
+    b, green = _pair("green", "B", [7])
+    b.step(100, ready=True)
+    _send(b, green)
+    w.step(100, ready=True)
+    w.step(200, ready=tail == "result")
+    box = Mailbox()
+    w.upload(500, box)
+    *prefix, last = [m[-1] for m in box.messages]
+    assert last["event"]["kind"] == tail
+    for msg in prefix:
+        g.ingest(500, "A", msg)
+    g = load_ground(_json(dump_ground({"blue": g})))["blue"]
+    g.consider(501, green)
+    assert not g.current.pending and not g.current.aligned()
+    assert not g.grants and g.terminal_sealed_ms is None
+    assert g.view(501)["status"] == "reconciling"
+    owner = load_workers(_json(dump_workers({"blue": w})))["blue"]
+    owner.step(502, ready=True)
+    assert owner.events == w.events  # No work after local release, even before G knows.
+    for now in (503, 504):
+        g.ingest(now, "A", last)
+        g.consider(now, green)
+    assert g.duplicates == 1 and not g.conflicts
+    assert len(g.grants) == int(tail == "released")
+    assert g.terminal_sealed_ms == (503 if tail == "result" else None)
 
 
 @pytest.mark.parametrize("change", [
