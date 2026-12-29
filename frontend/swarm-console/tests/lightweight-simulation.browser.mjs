@@ -120,7 +120,7 @@ try {
   await page.clock.pauseAt(new Date(now));
   await page.goto(consoleOrigin);
   await page.locator(".nav button[title='任务规划']").click();
-  await page.getByRole("button", { name: "预览三机分工" }).waitFor();
+  await page.locator('[data-planning-mode="city"]').waitFor();
   await page.waitForFunction(() => state.apiStatus === "live" && !state.stateSyncInFlight && !state.auditInFlight,
     null, { polling: 25 });
   await page.evaluate(() => {
@@ -130,12 +130,13 @@ try {
     document.body.append(evidence);
   });
   lightweightActive = true;
+  await page.locator('[data-planning-mode="city"]').click();
 
   const twin = page.frameLocator("#simulation-frame");
   for (const { objective, name, targets, capturePath, capture } of cases) {
     await page.locator("#template-plan-objective").fill(objective);
     const response = page.waitForResponse(res => res.url() === cityOrigin + previewPath && res.request().method() === "POST");
-    await page.getByRole("button", { name: "轻量仿真执行" }).click();
+    await page.getByRole("button", { name: "生成三维演示" }).click();
     const http = await response;
     const bytes = await http.body();
     assert.equal(http.status(), 200, bytes.toString("utf8"));
@@ -211,6 +212,7 @@ try {
   await page.getByRole("button", { name: "返回任务规划" }).click();
   lightweightActive = false;
   await page.getByRole("button", { name: "退出轻量仿真" }).click();
+  await page.locator('[data-planning-mode="sitl"]').click();
   await page.getByRole("button", { name: "预览三机分工" }).waitFor();
   assert.deepEqual(unexpected, []);
   assert.deepEqual(errors, []);

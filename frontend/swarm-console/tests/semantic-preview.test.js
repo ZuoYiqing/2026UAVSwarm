@@ -144,7 +144,7 @@ test("semantic preview validates status, schema and explicit absence of executio
 test("semantic preview reuses evidence on the planning and twin pages without Runtime or iframe messages", async () => {
   const h = harness();
   const runtimeBefore = h.calls.runtime.slice();
-  h.run('state.page = "planning"');
+  h.run('setPlanningMode("research")');
   assert.match(h.run("route()"), /离线算法证据 · 只读预览/);
   assert.doesNotMatch(h.run("route()"), /<iframe/);
 

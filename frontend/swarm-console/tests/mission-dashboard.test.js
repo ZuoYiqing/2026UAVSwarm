@@ -91,7 +91,7 @@ test("the SITL preview shows Runtime's algorithm order and arrival destinations 
     objectives.push(objective);
     return sitlPreviewReply();
   } });
-  h.run('setPage("planning"); setTemplatePlanObjective("三机分区飞抵，悬停后返回并降落。")');
+  h.run('setPlanningMode("sitl"); setTemplatePlanObjective("三机分区飞抵，悬停后返回并降落。")');
   await h.run("previewSitlPlan()");
   assert.deepEqual(objectives, ["三机分区飞抵，悬停后返回并降落。"]);
   const html = h.html("sitl-plan-preview");
@@ -101,9 +101,22 @@ test("the SITL preview shows Runtime's algorithm order and arrival destinations 
   assert.doesNotMatch(html, /确认执行|本地模型识别/);
 });
 
+test("switching workspaces retains wording only and cannot reuse the operator's prior preview", async () => {
+  const h = harness(undefined, { sitlPlanPreview: async () => sitlPreviewReply() });
+  h.run('setPlanningMode("sitl"); setTemplatePlanObjective("三机任务草稿")');
+  await h.run("previewSitlPlan()");
+  h.run('state.sitlPreview.operatorId="old-operator"');
+  assert.match(h.run("planningPage()"), /test-preview|waypoint-1/);
+  h.run('setPlanningMode("intent"); setTemplatePlanObjective("单机任务草稿"); setPlanningMode("sitl")');
+  assert.equal(h.run("state.templatePlan.objective"), "三机任务草稿");
+  assert.equal(h.run("state.sitlPreview.operatorId"), undefined);
+  assert.equal(h.run("canConfirmSitlPlan(state.sitlPreview)"), false);
+  assert.doesNotMatch(h.run("planningPage()"), /test-preview|waypoint-1|old-operator|单机任务草稿/);
+});
+
 test("the SITL preview reports the Runtime refusal and clears the old assignments", async () => {
   const h = harness(undefined, { sitlPlanPreview: async () => sitlPreviewReply() });
-  h.run('setPage("planning"); setTemplatePlanObjective("任务")');
+  h.run('setPlanningMode("sitl"); setTemplatePlanObjective("任务")');
   await h.run("previewSitlPlan()");
   h.api.sitlPlanPreview = async () => {
     const error = new Error("HTTP 409");
@@ -121,7 +134,7 @@ test("the SITL preview reports the Runtime refusal and clears the old assignment
 test("an edited objective discards a late SITL preview and authorized previews are invalid", async () => {
   let resolve;
   const h = harness(undefined, { sitlPlanPreview: () => new Promise((finish) => { resolve = finish; }) });
-  h.run('setPage("planning"); setTemplatePlanObjective("旧任务")');
+  h.run('setPlanningMode("sitl"); setTemplatePlanObjective("旧任务")');
   const pending = h.run("previewSitlPlan()");
   h.run('setTemplatePlanObjective("新任务")');
   resolve(sitlPreviewReply());
@@ -146,7 +159,7 @@ test("an explicit operator decision is gated on the current SITL run and is not 
       throw Object.assign(new Error("timed out"), { kind: "timeout" });
     },
   });
-  h.run('setPage("planning"); setTemplatePlanObjective("测试任务")');
+  h.run('setPlanningMode("sitl"); setTemplatePlanObjective("测试任务")');
   await h.run("previewSitlPlan()");
   assert.deepEqual(replies, []);
   h.run(`state.apiStatus = "live"; state.sitlHealthCurrent = true;
@@ -180,7 +193,7 @@ test("the parent sends Runtime's ordered waypoint projection only to its current
     type: "uav-swarm/simulation-ready", payload: { integration: "parent-snapshot", contractVersion: "1.0" },
   } };
   const now = Date.parse(stamp(0));
-  h.run(`Date.now = () => ${now}; setPage("planning"); setTemplatePlanObjective("测试任务")`);
+  h.run(`Date.now = () => ${now}; setPlanningMode("sitl"); setTemplatePlanObjective("测试任务")`);
   await h.run("previewSitlPlan()");
   h.run('setPage("twin")');
   assert.match(h.run("simulationFrame()"), /planPreview=runtime/);
@@ -445,6 +458,88 @@ test("the live stage holds a selected view unless the presenter starts rotation"
   assert.doesNotMatch(h.html("stage-content"), /<iframe/);
 });
 
+test("connection, missing telemetry and expired snapshots cannot advertise LIVE", () => {
+  const h = harness();
+  h.run('state.page = "vehicle"; state.vehicleSnapshot = { source: { kind: "simulation", label: "PX4 SITL" } };');
+  for (const [api, data, label] of [
+    ["checking", "checking", "正在连接 Runtime"],
+    ["offline", "unavailable", "离线 · 未连接 Runtime"],
+    ["offline", "live", "离线 · 未连接 Runtime"],
+    ["offline", "stale", "离线 · 未连接 Runtime · STALE"],
+    ["live", "unavailable", "已连接 · 等待遥测"],
+    ["live", "stale", "STALE · 遥测已过期"],
+    ["live", "unknown", "遥测状态未知"],
+  ]) {
+    h.run(`state.apiStatus = "${api}"; state.dataStatus = "${data}"`);
+    for (const render of ["missionMetricsBar()", "topbar()"]) {
+      const html = h.run(render);
+      assert.ok(html.includes(label), html);
+      assert.doesNotMatch(html, /\bLIVE\b/);
+      assert.doesNotMatch(html, /0 \/ 0|HEALTHY/);
+    }
+  }
+});
+
+test("fresh telemetry labels follow the explicit source and keep test data distinct", () => {
+  const h = harness();
+  h.run('state.apiStatus = "live"; state.dataStatus = "live";');
+  for (const [source, label] of [
+    [{kind: "simulation", label: "PX4 SITL / Runtime"}, "LIVE · PX4 SITL 遥测"],
+    [{kind: "simulation", label: "SITL"}, "LIVE · 仿真遥测"],
+    [{kind: "physical"}, "LIVE · 物理设备遥测"],
+    [{kind: "hybrid"}, "LIVE · 混合遥测"],
+    [{kind: "simulation", id: "fixture_runtime"}, "DEMO · 测试数据"],
+    [{kind: "physical", label: "FAKE"}, "DEMO · 测试数据"],
+    [{kind: "unknown"}, "已收到遥测 · 来源未标明"],
+    [null, "已收到遥测 · 来源未标明"],
+  ]) {
+    h.run(`state.vehicleSnapshot = { source: ${JSON.stringify(source)} }`);
+    assert.equal(h.run("sourceLabel().text"), label);
+  }
+  h.run('state.runtimeHealth = { service: "fixture_runtime" };');
+  assert.doesNotMatch(h.run("missionMetricsBar()"), /\bLIVE\b/);
+  h.run('applyApiFailure("health", {kind:"network", message:"offline"}, false)');
+  assert.match(h.run("sourceLabel().text"), /离线.*STALE.*DEMO · 测试数据/);
+});
+
+test("a stale or disconnected fleet cannot retain a healthy header from a previous snapshot", () => {
+  const h = harness();
+  h.run(`state.page="backend"; state.apiStatus="live"; state.dataStatus="live";
+    state.fleet=[{id:"UAV-01", connected:true, stale:false}]; state.backendConnected=true;
+    state.vehicleSnapshot={source:{kind:"simulation",label:"PX4 SITL"}};`);
+  assert.match(h.run("topbar()"), /HEALTHY.*1 \/ 1.*已连接.*新鲜/s);
+  h.run('state.dataStatus="stale"');
+  assert.match(h.run("topbar()"), /STALE/);
+  assert.doesNotMatch(h.run("topbar()"), /HEALTHY|\bLIVE\b/);
+  h.run('state.apiStatus="offline"; state.dataStatus="live"');
+  assert.doesNotMatch(h.run("topbar()"), /HEALTHY|\bLIVE\b|新鲜|1 \/ 1/);
+  assert.doesNotMatch(h.run("adapterTopology()"), /\bLIVE\b/);
+});
+
+test("node list, detail and twin never present cached values as current telemetry", () => {
+  const h = harness();
+  h.run(`state.page="twin"; state.selectedUav="UAV-01"; state.apiStatus="live"; state.dataStatus="live";
+    state.fleet=[{id:"UAV-01", displayName:"UAV-01", connected:true, stale:false, armed:true,
+      flightMode:"LOITER", altitudeM:47, batteryPercent:82, systemId:1, componentId:1}];`);
+  assert.match(h.run("vehicleTableRows()"), /在线.*LOITER.*47\.0 m.*82%/s);
+  assert.equal(h.run("twinCounts().online"), "1/1");
+  for (const [api, data, stale, connected, expected] of [
+    ["live", "unavailable", false, true, "待复核"], ["offline", "live", false, true, "待复核"],
+    ["live", "stale", false, true, "过期"], ["live", "live", true, true, "过期"],
+    ["live", "live", false, false, "离线"],
+  ]) {
+    h.run(`state.apiStatus="${api}"; state.dataStatus="${data}";
+      state.fleet[0].stale=${stale}; state.fleet[0].connected=${connected}`);
+    const rows = h.run("vehicleTableRows()");
+    assert.match(rows, /UAV-01.*1\/1/s);
+    assert.ok(rows.includes(expected), rows);
+    assert.doesNotMatch(rows, /在线|LOITER|47\.0 m|82%/);
+    assert.match(h.run("telemetrySummary()"), /暂无新鲜遥测/);
+    assert.doesNotMatch(h.run("vehicleDiagramPanel()"), /无错误|IDLE|在线|82%/);
+    assert.doesNotMatch(h.run("topbar()"), /HEALTHY|IDLE|1 \/ 1/);
+  }
+});
+
 test("fresh shared poses are shown without inventing task geometry or assignments", () => {
   const h = harness();
   const snapshot = { scene_id: "fixture-scene", source: {kind:"simulation", label:"PX4 SITL / Runtime"},
@@ -596,8 +691,8 @@ test("lightweight mode forwards the ordered Runtime binding only after the curre
   let reply = lightweightPlanReply();
   const h = harness(undefined, { previewQinglanCity: async objective => { requests.push(objective); return reply; } });
   const objective = "先巡检滨河体育场，再核对测控塔。";
-  h.run(`state.apiStatus = "offline"; setPage("planning"); setTemplatePlanObjective(${JSON.stringify(objective)})`);
-  await h.run("generateRequest(undefined, true)");
+  h.run(`state.apiStatus = "offline"; setPlanningMode("city"); setTemplatePlanObjective(${JSON.stringify(objective)})`);
+  await h.run("generateRequest()");
   assert.deepEqual(requests, [objective]);
   assert.equal(h.run("state.apiStatus"), "offline", "city availability is independent of the LIVE bridge");
   assert.equal(h.run("state.page"), "twin");
@@ -643,7 +738,7 @@ test("lightweight mode forwards the ordered Runtime binding only after the curre
     intent_resolution: { status: "needs_clarification", reason_code: "TARGET_REFERENCE_ONLY",
       question: "青岚河只能作为定位参照，请指定核对目标。", catalog: cityCatalog },
   };
-  await h.run("generateRequest(undefined, true)");
+  await h.run("generateRequest()");
   assert.equal(h.run("state.page"), "planning");
   assert.match(h.run("planningPage()"), /青岚河只能作为定位参照/);
   assert.doesNotMatch(h.run("planningPage()"), /Runtime 模板大纲|预览三机分工/);
@@ -652,7 +747,8 @@ test("lightweight mode forwards the ordered Runtime binding only after the curre
   h.run("useTemplatePlanExample()");
   assert.equal(h.run("state.templatePlan.objective"), "先巡检测控塔，再核对滨河体育场。");
   h.run('exitLightweightSimulation()');
-  assert.match(h.run("planningPage()"), /预览三机分工/);
+  assert.doesNotMatch(h.run("planningPage()"), /预览三机分工|青岚河只能作为定位参照/);
+  assert.equal(h.run("state.templatePlan.objective"), "");
   assert.match(h.run("planningPage()"), /填入巡检示例/);
   h.run("useTemplatePlanExample()");
   assert.equal(h.run("state.templatePlan.objective"), "巡检东北视觉标记");
@@ -693,14 +789,14 @@ test("a wrong city catalog or an unavailable city service leaves LIVE state alon
     },
     planMission: async () => { liveCalls++; },
   });
-  h.run('state.apiStatus = "live"; setPage("planning"); setTemplatePlanObjective("巡检测控塔")');
-  await h.run("generateRequest(undefined, true)");
+  h.run('state.apiStatus = "live"; setPlanningMode("city"); setTemplatePlanObjective("巡检测控塔")');
+  await h.run("generateRequest()");
   assert.equal(h.run("state.page"), "planning");
   assert.equal(h.run("state.templatePlan.reply"), null);
   assert.match(h.run("templatePlanPreview()"), /目录与青岚市不一致/);
 
   failNetwork = true;
-  await h.run("generateRequest(undefined, true)");
+  await h.run("generateRequest()");
   assert.match(h.run("templatePlanPreview()"), /青岚市预览不可用/);
   assert.equal(h.run("state.apiStatus"), "live");
   assert.equal(h.run("state.templatePlan.inFlight"), false);
@@ -710,8 +806,8 @@ test("a wrong city catalog or an unavailable city service leaves LIVE state alon
 test("a pending light preview cannot open its iframe after the operator leaves", async () => {
   let release;
   const h = harness(undefined, { previewQinglanCity: () => new Promise(resolve => { release = resolve; }) });
-  h.run('setPage("planning"); setTemplatePlanObjective("任务目标")');
-  const inFlight = h.run("generateRequest(undefined, true)");
+  h.run('setPlanningMode("city"); setTemplatePlanObjective("任务目标")');
+  const inFlight = h.run("generateRequest()");
   assert.equal(h.run("state.templatePlan.inFlight"), true);
   h.run('setPage("overview")');
   release(lightweightPlanReply());
@@ -933,7 +1029,7 @@ function inspectionConsole() {
       },
     },
   });
-  h.run(`setPage("planning"); setTemplatePlanObjective(${JSON.stringify(inspectionObjective)});`);
+  h.run(`setPlanningMode("sitl"); setTemplatePlanObjective(${JSON.stringify(inspectionObjective)});`);
   return {
     ...h, approvals, validateCandidate,
     respond: receipt => respond(receipt),
@@ -1104,6 +1200,7 @@ test("the planning fixture refuses ambiguous, unsupported and cross-map candidat
   await h.run('confirmFixtureExecution("fake-acceptance-operator")');
   assert.equal(h.approvals.length, 0);
   const regularConsole = harness();
+  regularConsole.run('setPlanningMode("sitl")');
   assert.match(regularConsole.run("planningPage()"), /预览三机分工/);
   assert.doesNotMatch(regularConsole.run("planningPage()"), /确认并执行/);
 });

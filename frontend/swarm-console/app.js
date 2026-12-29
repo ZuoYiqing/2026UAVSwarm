@@ -65,7 +65,9 @@ const state = {
   dataStatus: "checking",
   lastBackendResult: null,
   lastActionResult: null,
-  templatePlan: { objective: "", inFlight: false, slowHint: "", reply: null, error: null },
+  planningMode: "intent",
+  planningObjectives: new Map(),
+  templatePlan: newTemplateDraft(),
   lightweightSimulation: null,
   sitlPreview: {},
   sitlApproval: loadSitlApproval(),
@@ -141,7 +143,7 @@ function notify(title, body, color = "cyan") {
 function showStatusHelp() {
   notify(
     "状态来源",
-    "LIVE 表示 Runtime API 可达；STALE 表示保留最后快照；PX4 就绪按所选载具遥测判断。",
+    "已连接表示 Runtime 可达。LIVE 表示来源明确的实时遥测，STALE 表示最后一次快照已过期。演习和测试数据单独标注。",
     "cyan"
   );
 }
@@ -239,23 +241,26 @@ function applyApiSuccess(source, payload) {
   }
 }
 
+function markRuntimeStale() {
+  state.backendConnected = false;
+  state.links.clear();
+  state.linkTrends.clear();
+  if (state.mission) state.missionStatus = "stale";
+  state.missionTrend = "";
+  state.demoRuntime = null;
+  state.dataStatus = state.dataStatus === "live" ? "stale" : "unavailable";
+  state.fleet = window.SwarmConsoleModel.markFleetStale(state.fleet);
+  state.vehicleSnapshot = window.SwarmConsoleModel.markVehicleSnapshotStale(state.vehicleSnapshot);
+}
+
 function applyApiFailure(source, error, notifyFailure = true) {
   // An HTTP error still proves the bridge is reachable; network and timeout
   // failures mean the browser cannot currently reach the Runtime API.
   state.apiStatus = error.kind === "http" ? "live" : "offline";
   state.apiLastError = `${source}: ${error.message}`;
-  if (source === "health" || state.apiStatus === "offline") {
-    state.backendConnected = false;
-  }
+  if (source === "health") state.backendConnected = false;
   if (state.apiStatus === "offline") {
-    state.links.clear();
-    state.linkTrends.clear();
-    if (state.mission) state.missionStatus = "stale";
-    state.missionTrend = "";
-    state.demoRuntime = null;
-    state.dataStatus = state.dataStatus === "live" ? "stale" : "unavailable";
-    state.fleet = window.SwarmConsoleModel.markFleetStale(state.fleet);
-    state.vehicleSnapshot = window.SwarmConsoleModel.markVehicleSnapshotStale(state.vehicleSnapshot);
+    markRuntimeStale();
     postVehicleSnapshot();
   }
   if (notifyFailure) {
@@ -290,15 +295,16 @@ async function callRuntime(source, call, fallback, options = {}) {
 function runtimeApiStatus() {
   return {
     checking: { label: "连接中", color: "cyan" },
-    live: { label: "LIVE", color: "green" },
+    live: { label: "已连接", color: "green" },
     offline: { label: "OFFLINE", color: "amber" },
   }[state.apiStatus] || { label: "UNKNOWN", color: "amber" };
 }
 
 function dataSourceStatus() {
+  if (state.dataStatus === "live" && state.apiStatus !== "live") return { label: "待复核", color: "amber" };
   return {
     checking: { label: "同步中", color: "cyan" },
-    live: { label: "LIVE", color: "green" },
+    live: { label: "新鲜", color: "green" },
     stale: { label: "STALE", color: "amber" },
     unavailable: { label: "无数据", color: "red" },
   }[state.dataStatus] || { label: "UNKNOWN", color: "amber" };
@@ -342,7 +348,7 @@ async function syncRuntimeEvents(options = {}) {
   try {
     const api = window.SwarmRuntimeApi;
     const [eventRead, replayRead] = await Promise.allSettled([api.events(50), api.replayLast?.(20)]);
-    if (state.apiBaseUrl !== source || state.lightweightSimulation) return;
+    if (state.apiBaseUrl !== source || state.lightweightSimulation || state.page === "memory") return;
     const payload = eventRead.status === "fulfilled" && Array.isArray(eventRead.value) ? eventRead.value : null;
     const replay = replayRead.status === "fulfilled" && Array.isArray(replayRead.value) ? replayRead.value : null;
     if (payload) state.auditEvents = payload;
@@ -383,6 +389,7 @@ async function probeRuntime(options = {}) {
     const healthPayload = await window.SwarmRuntimeApi.health();
     if (state.apiBaseUrl !== source || state.lightweightSimulation) return;
     applyApiSuccess("health", healthPayload);
+    if (state.page === "memory") return;
     await Promise.all([
       syncRuntimeState({ notifyFailure: false }),
       syncRuntimeEvents({ notifyFailure: false }),
@@ -421,14 +428,14 @@ async function syncRuntimeState(options = {}) {
     const optional = new Set(["missionProgress", "demoRuntime"]);
     const keys = Object.keys(calls);
     const results = await Promise.allSettled(Object.values(calls));
-    if (state.apiBaseUrl !== source || state.lightweightSimulation) return;
+    if (state.apiBaseUrl !== source || state.lightweightSimulation || state.page === "memory") return;
     const resultsByKey = Object.fromEntries(keys.map((key, index) => [key, results[index]]));
     const approval = state.sitlApproval;
     const missionProgress = resultsByKey.missionProgress?.value;
     const planToRead = approval && !approval.terminal ? approval.planId : missionProgress?.simulation_run_id ? missionProgress.mission_id : null;
     if (typeof planToRead === "string" && planToRead && api.sitlPlanExecution) {
       [resultsByKey.sitlPlanExecution] = await Promise.allSettled([api.sitlPlanExecution(planToRead)]);
-      if (state.apiBaseUrl !== source || state.lightweightSimulation) return;
+      if (state.apiBaseUrl !== source || state.lightweightSimulation || state.page === "memory") return;
       const observed = resultsByKey.sitlPlanExecution;
       if (approval?.planId === planToRead && !approval.terminal) {
         if (observed.status === "fulfilled") {
@@ -627,18 +634,28 @@ function vehicleTable() {
   <div class="empty-state" id="vehicle-table-empty" ${state.fleet.length ? "hidden" : ""}>Runtime 尚未提供已注册载具</div>`;
 }
 
+function hasCurrentTelemetry(vehicle) {
+  return state.apiStatus === "live" && state.dataStatus === "live" && vehicle?.connected === true && !vehicle.stale;
+}
+
 /** 只生成表格行，供同页局部更新使用（不重建整个表格）。 */
 function vehicleTableRows() {
-  return state.fleet.map((vehicle) => `
+  return state.fleet.map(vehicle => {
+    const current = hasCurrentTelemetry(vehicle);
+    const status = vehicle.stale || state.dataStatus === "stale" ? badge("过期", "amber")
+      : current ? badge("在线", "green")
+      : state.apiStatus === "live" && state.dataStatus === "live" && vehicle.connected === false
+        ? badge("离线", "red") : badge("待复核", "amber");
+    return `
       <tr class="selectable-row ${vehicle.id === state.selectedUav ? "selected" : ""}" data-vehicle-id="${esc(vehicle.id)}">
         <td><b>${esc(vehicle.displayName)}</b></td>
-        <td>${badge(vehicle.connected ? "在线" : vehicle.stale ? "过期" : "离线", vehicle.connected ? "green" : vehicle.stale ? "amber" : "red")}</td>
+        <td>${status}</td>
         <td>${esc(`${vehicle.systemId ?? "-"}/${vehicle.componentId ?? "-"}`)}</td>
-        <td>${esc(vehicle.activeAction || vehicle.flightMode || "--")}</td>
-        <td>${esc(formatNumber(vehicle.altitudeM, 1, " m"))}</td>
-        <td>${esc(formatNumber(vehicle.batteryPercent, 0, "%"))}</td>
-      </tr>
-    `).join("");
+        <td>${current ? esc(vehicle.activeAction || vehicle.flightMode || "--") : "—"}</td>
+        <td>${current ? esc(formatNumber(vehicle.altitudeM, 1, " m")) : "—"}</td>
+        <td>${current ? esc(formatNumber(vehicle.batteryPercent, 0, "%")) : "—"}</td>
+      </tr>`;
+  }).join("");
 }
 
 function fleetPreview() {
@@ -759,9 +776,7 @@ function resetLightweightSimulation() {
 }
 
 function exitLightweightSimulation() {
-  resetLightweightSimulation();
-  render();
-  probeRuntime();
+  setPlanningMode("intent");
 }
 
 async function postVehicleSnapshot() {
@@ -994,7 +1009,7 @@ function isDemoEvent(entry) {
 function renderPolicyBanner() {
   const slot = document.getElementById("slot-banner");
   if (!slot) return;
-  const notice = state.lightweightSimulation ? null : state.policyBanner;
+  const notice = state.lightweightSimulation || state.page === "memory" ? null : state.policyBanner;
   const renderKey = notice ? notice.entry.key + ":" + notice.compact : "";
   if (slot.dataset?.notice === renderKey) return;
   if (slot.dataset) slot.dataset.notice = renderKey;
@@ -1019,20 +1034,34 @@ function sourceLabel() {
   if (builtInDemo) return { text: "DEMO · 内置演习", color: "amber" };
   if (missionFixture) return { text: "测试桩 · 设备巡检导航", color: "amber" };
   const snapshot = state.vehicleSnapshot;
+  const source = snapshot?.source;
   const hasOverride = Array.isArray(snapshot?.vehicles)
     && snapshot.vehicles.some(row => String(row?.link_quality_mode).toUpperCase() === "DEMO");
-  const isFixture = /fixture|demo|fake/i.test(String(state.runtimeHealth?.service || ""))
-    || /fixture|demo|fake/i.test(String(snapshot?.source?.kind || "")) || /fixture|demo|fake/i.test(String(snapshot?.source?.id || ""));
-  if (hasOverride || state.demoRuntime?.overrides?.length) {
-    return { text: "DEMO · Runtime 链路注入", color: "amber" };
+  const isFixture = [state.runtimeHealth?.service, state.registryPayload?.source, source?.kind, source?.id, source?.label]
+    .some(value => typeof value === "string" && /fixture|demo|fake/i.test(value));
+  const demo = hasOverride || state.demoRuntime?.overrides?.length ? "DEMO · Runtime 链路注入"
+    : state.demoRuntime?.held_out?.length ? "DEMO · Runtime 演习"
+    : state.mission?.mode === "DEMO" ? "DEMO · Runtime 任务演习"
+    : isFixture ? "DEMO · 测试数据" : "";
+  // Keep the recorded source on a stale snapshot, without advertising it as live.
+  const stale = state.dataStatus === "stale";
+  if (state.apiStatus === "offline") {
+    const previous = demo ? " · " + demo : "";
+    return { text: "离线 · 未连接 Runtime" + (stale ? " · STALE" : "") + previous, color: "amber" };
   }
-  if (state.demoRuntime?.held_out?.length) return { text: "DEMO · Runtime 演习", color: "amber" };
-  if (state.mission?.mode === "DEMO") return { text: "DEMO · Runtime 任务演习", color: "amber" };
-  if (isFixture) return { text: "DEMO · 测试数据", color: "amber" };
-  const fresh = state.apiStatus === "live" && state.dataStatus === "live";
-  const telemetrySource = snapshot?.source?.kind === "simulation"
-    ? (/\bSITL\b/i.test(snapshot.source.label ?? "") ? "PX4 SITL 遥测" : "仿真遥测") : "Runtime 遥测";
-  return { text: fresh ? `LIVE · ${telemetrySource}` : "LIVE · 等待新鲜遥测", color: fresh ? "green" : "amber" };
+  if (stale) return { text: demo ? "STALE · " + demo : "STALE · 遥测已过期", color: "amber" };
+  if (demo) return { text: demo, color: "amber" };
+  if (state.apiStatus === "checking") return { text: "正在连接 Runtime", color: "cyan" };
+  if (state.apiStatus !== "live") return { text: "Runtime 状态未知", color: "amber" };
+  if (["checking", "unavailable"].includes(state.dataStatus)) return { text: "已连接 · 等待遥测", color: "amber" };
+  if (state.dataStatus !== "live") return { text: "遥测状态未知", color: "amber" };
+  if (source?.kind === "simulation") {
+    const sitl = /\bPX4\s+SITL\b/i.test(source.label ?? "");
+    return { text: sitl ? "LIVE · PX4 SITL 遥测" : "LIVE · 仿真遥测", color: "green" };
+  }
+  if (source?.kind === "physical") return { text: "LIVE · 物理设备遥测", color: "green" };
+  if (source?.kind === "hybrid") return { text: "LIVE · 混合遥测", color: "green" };
+  return { text: "已收到遥测 · 来源未标明", color: "amber" };
 }
 
 function currentMission() {
@@ -1139,7 +1168,7 @@ function missionMapPanel() {
     const pct = dashboard?.assignmentProgress(assignment) ?? null;
     const region = assignment?.region_label || assignment?.region_id || assignment?.task_name
       || (assignment?.waypoints_total > 0 ? `航点 ${assignment.waypoints_reached ?? "—"} / ${assignment.waypoints_total}` : "未收到任务分工");
-    const telemetry = vehicle?.stale ? "遥测过期" : state.dataStatus === "live" && vehicle
+    const telemetry = vehicle?.stale ? "遥测过期" : state.apiStatus === "live" && state.dataStatus === "live" && vehicle
       ? (vehicle.connected ? "遥测在线" : "遥测离线") : "等待遥测";
     const phase = assignment?.status || (assignment?.active === true ? "任务中" : assignment?.active === false ? "未在任务中" : telemetry);
     return `<div class="mission-roster-row">
@@ -1204,7 +1233,7 @@ function missionMetricsBar() {
   const denials = auditReady ? timeline.filter(entry => entry.decision === "deny").length : "—";
   const active = builtInDemo ? frame?.actionCount : state.apiStatus === "live" && state.runtimeSnapshotCurrent
     ? state.runtimeSnapshot?.active_actions?.length : null;
-  const online = builtInDemo || (state.apiStatus === "live" && ["live", "stale"].includes(state.dataStatus))
+  const online = builtInDemo || (state.apiStatus === "live" && fleet.length > 0 && state.dataStatus === "live")
     ? fleet.filter(vehicle => vehicle.connected && !vehicle.stale).length + " / " + fleet.length : "—";
   return `<div class="mission-status-strip">
     <span>在线节点 <b>${esc(online)}</b></span><span>执行中动作 <b>${active ?? "—"}</b></span>
@@ -1404,6 +1433,12 @@ function overviewPage() {
     ${pageTitle("总览驾驶舱", "", `
       <a class="button stage-link" href="?mode=stage&amp;source=live">实时大屏</a>
       <a class="button stage-link" href="?mode=stage">离线演习</a>`)}
+    <div class="planning-links" role="group" aria-label="常用入口">
+      <button type="button" onclick="setPlanningMode('intent')">自然语言规划</button>
+      <button type="button" onclick="setPlanningMode('city')">青岚市演示</button>
+      <button type="button" onclick="setPage('twin')">三维集群态势</button>
+      <button type="button" onclick="setPage('memory')">多轮任务回放</button>
+    </div>
     ${missionMetricsBar()}
     ${missionIndicators()}
     <div class="mission-workspace">${missionMapPanel()}
@@ -1646,6 +1681,17 @@ function loadSemanticSample(file) {
   }, file, 0, "replay");
 }
 
+function twinCounts() {
+  const { total, online, armed } = fleetSummary();
+  const current = total && state.apiStatus === "live" && state.dataStatus === "live";
+  const knownArming = current && state.fleet.every(v => !v.stale && typeof v.armed === "boolean");
+  return {
+    online: current ? `${online}/${total}` : "—",
+    armed: knownArming ? armed : "—",
+    issues: current ? state.linkIssues ?? "—" : "—",
+  };
+}
+
 function twinPage() {
   if (state.lightweightSimulation) {
     const actions = `<button class="button" onclick="setPage('planning')">返回任务规划</button>
@@ -1654,71 +1700,150 @@ function twinPage() {
       ${pageTitle("轻量仿真", "青岚市 · 按只读目标绑定播放示意轨迹", actions)}
       ${panel("三维轨迹演示", simulationFrame(), "twin-panel")}</div>`;
   }
-  const summary = fleetSummary();
+  const counts = twinCounts();
   const mode = planPreviewMode();
   const previewControl = mode
     ? `<button class="button" id="${mode}-plan-preview-clear" type="button" onclick="clearPlanPreview()"${currentPlanPreview() ? "" : " disabled"}>撤销计划预览</button>`
     : "";
   return `<div class="page twin-page">
-    ${pageTitle("三维集群态势", "Cesium · Runtime vehicle snapshot · 多机任务态势", `${previewControl}<a class="button" href="${esc(state.simulationUrl)}" target="_blank" rel="noreferrer">独立打开</a>`)}
+    ${pageTitle("三维集群态势", "", `${previewControl}<a class="button" href="${esc(state.simulationUrl)}" target="_blank" rel="noreferrer">独立打开</a>`)}
     <div class="twin-main">
-      ${panel(`三维 Mission Twin ${badge(state.simulationReady ? "CONNECTED" : "WAITING", state.simulationReady ? "green" : "amber")}`, simulationFrame(), "twin-panel")}
+      ${panel(`三维场景 ${badge(state.simulationReady ? "视图已连接" : "等待视图连接", state.simulationReady ? "green" : "amber")}`, simulationFrame(), "twin-panel")}
       <div class="grid twin-nodes">
-        ${semanticLivePanel()}
-        ${semanticPreviewPanel()}
         <div class="metrics">
-          ${metric("在线节点", `${summary.online}/${summary.total}`, "Runtime", "cyan", "online")}
-          ${metric("已武装", summary.armed, "Telemetry", "green", "armed")}
-          ${metric("离线 / 过期", state.linkIssues ?? "--", "Fleet", "amber", "issues")}
+          ${metric("在线节点", counts.online, "", "cyan", "online")}
+          ${metric("已武装", counts.armed, "", "green", "armed")}
+          ${metric("离线 / 过期", counts.issues, "", "amber", "issues")}
         </div>
         ${panel("节点列表", vehicleTable(), "scroll")}
+        ${panel("所选节点遥测", `<div class="twin-telemetry" id="selected-telemetry">${telemetrySummary()}</div>`)}
       </div>
     </div>
     <div class="twin-details">
-      ${vehicleDiagramPanel()}
-      ${panel("所选节点遥测", `<div class="twin-telemetry" id="selected-telemetry">${telemetrySummary()}</div>`)}
+      <div id="twin-node-health">${vehicleDiagramPanel()}</div>
+      <details class="panel twin-research">
+        <summary>算法研究与回放</summary>
+        ${semanticLivePanel()}${semanticPreviewPanel()}
+      </details>
     </div>
   </div>`;
 }
 
 function templatePlanButtonLabel() {
   const { inFlight, slowHint } = state.templatePlan;
-  if (!inFlight) return "预览任务";
+  if (!inFlight) return state.planningMode === "city" ? "生成三维演示" : "预览任务";
   return slowHint ? "继续等待…" : "识别中…";
 }
 
+function memoryReplayPage() {
+  return `<div class="page semantic-planning-page memory-replay" id="memory-replay">
+    ${pageTitle("多轮任务记忆回放", "青岚市 · 仅回放文件中的上下文，不授权执行",
+      '<button class="button" onclick="setPage(\'planning\')">退出并清空</button>')}
+    <div class="field"><label for="memory-file">导入本地回放 JSON · task-memory-replay-v1 · 回放期间暂停 Runtime 刷新</label>
+      <input id="memory-file" type="file" accept=".json,application/json"></div>
+    <div data-memory-output aria-live="polite">选择文件后可逐轮查看任务变化。</div>
+  </div>`;
+}
+
+const planningModes = {
+  intent: { title: "智能任务规划", example: "巡检东北视觉标记" },
+  city: { title: "青岚市轻量仿真", example: "先巡检测控塔，再核对滨河体育场。" },
+  sitl: { title: "三机任务规划", example: "三机分区飞抵，悬停后返回并降落。" },
+  research: { title: "算法研究与回放" },
+};
+
+function newTemplateDraft(objective = "") {
+  return { objective, inFlight: false, slowHint: "", reply: null, error: null };
+}
+
+// Only the wording survives a workspace switch. An outstanding response belongs to
+// its original draft, even if the operator reopens the same workspace.
+function switchPlanningDraft(mode) {
+  state.planningObjectives.set(state.planningMode, state.templatePlan.objective);
+  resetLightweightSimulation();
+  setSitlPreviewDraft();
+  setFixturePlanDraft();
+  state.planningMode = mode;
+  state.templatePlan = newTemplateDraft(state.planningObjectives.get(mode));
+  if (mode === "city") {
+    state.lightweightSimulation = { payload: null, notice: "" };
+    state.sitlHealthCurrent = false;
+    if (state.apiStatus === "live") markRuntimeStale();
+  }
+}
+
+function runtimePollingRequired() {
+  return state.actionRequestsInFlight.size || state.pendingActions.length || state.demoWriteInFlight
+    || state.fixturePlan.executing || state.runtimeSnapshot?.active_actions?.length
+    || (state.sitlApproval && !state.sitlApproval.terminal);
+}
+
+function setPlanningMode(mode) {
+  if (stageMode || !Object.hasOwn(planningModes, mode)) return;
+  if (mode === "city" && runtimePollingRequired()) {
+    notify("暂不能暂停 Runtime 刷新", "请等待当前请求或执行回执。", "amber");
+    return;
+  }
+  const leavingCity = state.planningMode === "city" && mode !== "city";
+  if (state.planningMode !== mode) {
+    if (state.fixturePlan.executing) return;
+    switchPlanningDraft(mode);
+    state.renderedPage = null;
+  }
+  setPage("planning");
+  if (leavingCity && state.apiStatus === "checking") probeRuntime();
+}
+
 function planningPage() {
+  const mode = state.planningMode;
+  const tabs = Object.entries(planningModes).map(([id, item]) =>
+    `<button type="button" data-planning-mode="${id}" aria-pressed="${mode === id}"
+      onclick="setPlanningMode('${id}')">${item.title}</button>`).join("");
+  const header = `${pageTitle("任务规划", "", mode === "city"
+    ? '<button class="button" onclick="exitLightweightSimulation()">退出轻量仿真</button>'
+    : '<button class="button" onclick="setPage(\'twin\')">查看三维集群态势</button>')}
+    <div class="planning-links" role="group" aria-label="规划工作区">${tabs}</div>`;
+  if (mode === "research") {
+    return `<div class="page semantic-planning-page">${header}
+      <section class="panel memory-entry">
+        <div><strong>青岚市任务记忆</strong><p class="small">导入本地对话记录，逐轮比对任务、模型原答和评测标注。回放不调用模型。</p></div>
+        <button class="button primary" onclick="setPage('memory')">多轮任务记忆回放</button>
+      </section>
+      <div class="planning-algorithm">${semanticLivePanel()}${semanticPreviewPanel()}</div>
+    </div>`;
+  }
+  const city = mode === "city";
+  const sitl = mode === "sitl";
   const { objective, inFlight } = state.templatePlan;
-  const inputsDisabled = inFlight || state.fixturePlan.executing ? " disabled" : "";
-  const lightweight = state.lightweightSimulation;
-  const sitlEvidence = missionFixture ? "" : sitlExecutionEvidenceContent();
-  return `<div class="page semantic-planning-page">
-    ${pageTitle("任务规划", "", lightweight ? "" : '<button class="button" onclick="setPage(\'twin\')">查看三维集群态势</button>')}
+  const disabled = inFlight || state.fixturePlan.executing ? " disabled" : "";
+  const evidence = sitl && !missionFixture ? sitlExecutionEvidenceContent() : "";
+  const example = city ? "填入青岚市示例" : sitl ? "填入三机示例" : "填入巡检示例";
+  const note = city ? "青岚市只读预览 · 使用城市地标生成示意轨迹，暂停实时遥测刷新。"
+    : sitl ? (missionFixture ? "测试桩 · 仅用于离线验证。" : "先核对算法分工和 Runtime 有序步骤。仅在人工确认后发起 SITL 执行。")
+    : "Runtime 根据当前场景识别目标。预览只展示任务理解和模板大纲。";
+  return `<div class="page semantic-planning-page">${header}
     <div class="planning-workspace">
       <div class="grid">
-        ${panel("任务输入", `<div class="field"><label for="template-plan-objective">任务目标</label>
-          <textarea rows="4" id="template-plan-objective" data-template-plan-objective placeholder="输入或粘贴任务书"${inputsDisabled}>${esc(objective)}</textarea></div>
+        ${panel("任务输入", `<p class="planning-note">${note}</p>
+          <div class="field"><label for="template-plan-objective">任务目标</label>
+          <textarea rows="4" id="template-plan-objective" data-template-plan-objective placeholder="输入或粘贴任务书"${disabled}>${esc(objective)}</textarea></div>
           <div class="planning-actions">
-            <button class="button" id="template-plan-example" type="button" onclick="useTemplatePlanExample()"${inputsDisabled}>${lightweight ? "填入青岚市示例" : "填入巡检示例"}</button>
-            <button class="button primary" id="template-plan-submit" type="button" onclick="generateRequest()"${inputsDisabled}>${templatePlanButtonLabel()}</button>
-            <button class="button" id="lightweight-simulation-submit" type="button" title="使用青岚市只读预览" onclick="generateRequest(undefined, true)"${inputsDisabled}>${lightweight && inFlight ? "识别中…" : "轻量仿真执行"}</button>
-            ${lightweight ? '<button class="button" type="button" onclick="exitLightweightSimulation()">退出轻量仿真</button>' : ""}
+            <button class="button" id="template-plan-example" type="button" onclick="useTemplatePlanExample()"${disabled}>${example}</button>
+            ${sitl ? "" : `<button class="button primary" id="${city ? "lightweight-simulation-submit" : "template-plan-submit"}"
+              type="button" onclick="generateRequest()"${disabled}>${templatePlanButtonLabel()}</button>`}
           </div>
-          <p class="small">${lightweight ? "青岚市只读服务识别城市目标，返回目标绑定或追问。"
-            : "Runtime 根据当前场景目录识别目标，返回只读预览或追问。"}</p>
-          ${lightweight ? `<p id="lightweight-simulation-status" class="small" role="status"${lightweight.notice ? "" : " hidden"}>${esc(lightweight.notice)}</p>` : ""}`)}
-        ${lightweight ? "" : panel("载具状态", vehicleTable(), "scroll")}
+          ${city ? `<p id="lightweight-simulation-status" class="small" role="status"${state.lightweightSimulation.notice ? "" : " hidden"}>${esc(state.lightweightSimulation.notice)}</p>` : ""}`)}
+        ${city ? "" : panel("载具状态", vehicleTable(), "scroll")}
       </div>
       <div class="grid">
-        <div id="template-plan-preview" class="grid" aria-live="polite">${templatePlanPreview()}</div>
-        ${lightweight ? "" : panel("可校验计划候选", missionFixture ? `
-          <div id="mission-fixture-candidate" aria-live="polite">${fixtureCandidateContent()}</div>
-          <div id="mission-fixture-progress" aria-live="polite">${fixtureProgressContent()}</div>`
-          : `<div id="sitl-plan-preview">${sitlPlanPreviewContent()}</div>`)}
-        ${missionFixture || lightweight ? "" : `<div id="sitl-execution-evidence" aria-live="polite"${sitlEvidence ? "" : " hidden"}>${sitlEvidence}</div>`}
+        ${!sitl ? `<div id="template-plan-preview" class="grid" aria-live="polite">${templatePlanPreview()}</div>`
+          : panel("可校验计划候选", missionFixture ? `
+            <div id="mission-fixture-candidate" aria-live="polite">${fixtureCandidateContent()}</div>
+            <div id="mission-fixture-progress" aria-live="polite">${fixtureProgressContent()}</div>`
+            : `<div id="sitl-plan-preview">${sitlPlanPreviewContent()}</div>`)}
+        ${sitl && !missionFixture ? `<div id="sitl-execution-evidence" aria-live="polite"${evidence ? "" : " hidden"}>${evidence}</div>` : ""}
       </div>
     </div>
-    ${lightweight ? "" : `<div class="planning-algorithm">${semanticLivePanel()}${semanticPreviewPanel()}</div>`}
   </div>`;
 }
 
@@ -1849,7 +1974,7 @@ function templatePlanPreview() {
     const content = error
       ? `<p class="inline-error">${esc(error)}</p>`
       : `<p class="small">${inFlight ? esc(slowHint || "等待 Runtime 识别任务…") : "填写任务目标后可生成只读预览。"}</p>`;
-    return panel("Runtime 任务预览", content);
+    return panel(state.planningMode === "city" ? "青岚市任务预览" : "Runtime 任务预览", content);
   }
   const provenance = templatePlanProvenance(reply);
   const modelAnswer = templateModelAnswer(reply.model_diagnostics);
@@ -1908,10 +2033,7 @@ function renderTemplatePlan() {
     const control = document.getElementById(id);
     if (!control) continue;
     control.disabled = Boolean(inFlight || state.fixturePlan.executing);
-    if (id === "template-plan-submit") control.textContent = templatePlanButtonLabel();
-    if (id === "lightweight-simulation-submit") {
-      control.textContent = state.lightweightSimulation && inFlight ? "识别中…" : "轻量仿真执行";
-    }
+    if (id === "template-plan-submit" || id === "lightweight-simulation-submit") control.textContent = templatePlanButtonLabel();
   }
   const status = document.getElementById("lightweight-simulation-status");
   if (status) {
@@ -1943,7 +2065,8 @@ function setTemplatePlanObjective(value) {
 }
 
 function useTemplatePlanExample() {
-  setTemplatePlanObjective(state.lightweightSimulation ? "先巡检测控塔，再核对滨河体育场。" : "巡检东北视觉标记");
+  const example = planningModes[state.planningMode].example;
+  if (example) setTemplatePlanObjective(example);
 }
 
 function readSitlPreview(reply) {
@@ -2149,7 +2272,7 @@ function publishSitlPlanPreview(draft, startedAt) {
 
 async function previewSitlPlan() {
   const objective = state.templatePlan.objective;
-  if (stageMode || state.page !== "planning" || state.sitlPreview.inFlight || !objective.trim()) return;
+  if (stageMode || state.page !== "planning" || state.planningMode !== "sitl" || state.sitlPreview.inFlight || !objective.trim()) return;
   const draft = { inFlight: true, baseUrl: state.apiBaseUrl };
   const startedAt = Date.now();
   setSitlPreviewDraft(draft);
@@ -2203,7 +2326,7 @@ function acceptSitlApprovalReceipt(approval, receipt, direct = false) {
 
 async function confirmSitlPlan() {
   const draft = state.sitlPreview;
-  if (stageMode || state.page !== "planning" || !canConfirmSitlPlan(draft)) return;
+  if (stageMode || state.page !== "planning" || state.planningMode !== "sitl" || !canConfirmSitlPlan(draft)) return;
   const { plan, simulationRunId } = draft.result;
   const approval = {
     baseUrl: draft.baseUrl, planId: plan.plan_id, sceneId: plan.scene_id, mapVersion: plan.map_version,
@@ -2393,28 +2516,36 @@ function vehiclePage() {
 
 function vehicleDiagramPanel() {
   const vehicle = selectedVehicle();
-  const status = vehicle?.connected ? "在线" : vehicle?.stale ? "遥测过期" : "离线";
-  const statusColor = vehicle?.connected ? "green" : vehicle?.stale ? "amber" : "red";
+  if (!hasCurrentTelemetry(vehicle)) {
+    return panel("单机模块健康", telemetrySummary());
+  }
   return panel("单机模块健康", `<div class="vehicle-diagram">
     <div class="drone-arm a"></div><div class="drone-arm b"></div><div class="drone-body"></div>
     <div class="rotor r1"></div><div class="rotor r2"></div><div class="rotor r3"></div><div class="rotor r4"></div>
-    <div class="module-tile m1"><b>PX4 飞控</b><br><span class="${statusColor}">${esc(status)}</span><br><span class="small">${esc(vehicle?.flightMode || "无模式数据")}</span></div>
-    <div class="module-tile m2"><b>MAVLink</b><br><span class="${statusColor}">${esc(`${vehicle?.systemId ?? "-"}/${vehicle?.componentId ?? "-"}`)}</span><br><span class="small">${esc(vehicle?.endpoint || "无端点")}</span></div>
-    <div class="module-tile m3"><b>Runtime Action</b><br><span class="cyan">${esc(vehicle?.activeAction || "IDLE")}</span><br><span class="small">${esc(vehicle?.lastError || "无错误")}</span></div>
+    <div class="module-tile m1"><b>PX4 飞控</b><br><span class="green">在线</span><br><span class="small">${esc(vehicle.flightMode || "无模式数据")}</span></div>
+    <div class="module-tile m2"><b>MAVLink</b><br><span class="cyan">${esc(`${vehicle.systemId ?? "-"}/${vehicle.componentId ?? "-"}`)}</span><br><span class="small">${esc(vehicle.endpoint || "无端点")}</span></div>
+    <div class="module-tile m3"><b>Runtime Action</b><br><span class="cyan">${esc(vehicle.activeAction || "—")}</span><br><span class="small">${esc(vehicle.lastError || "未上报错误")}</span></div>
     <div class="module-tile m4"><b>电源遥测</b><br><span class="${typeof vehicle?.batteryPercent === "number" ? "green" : "amber"}">${esc(formatNumber(vehicle?.batteryPercent, 0, "%"))}</span><br><span class="small">${vehicle?.armed === true ? "ARMED" : vehicle?.armed === false ? "DISARMED" : "状态未知"}</span></div>
   </div>`);
 }
 
 function telemetryCard(title, value, color) {
-  return `<section class="panel"><div class="small">${esc(title)}</div><h2 style="margin:8px 0;color:${color}">${esc(value)}</h2></section>`;
+  return `<section class="panel"><div class="small">${esc(title)}</div><h2 style="margin:4px 0 0;color:${color}">${esc(value)}</h2></section>`;
 }
 
 function telemetrySummary() {
+  const vehicle = selectedVehicle();
+  if (!vehicle) return '<span class="small">等待载具遥测</span>';
+  if (!hasCurrentTelemetry(vehicle)) {
+    return `<span class="amber">${esc(vehicle.displayName || vehicle.id)} · 暂无新鲜遥测</span>`;
+  }
   return `
-    ${telemetryCard("max_altitude_m", formatNumber(state.maxAltitude), "#36c7f4")}
-    ${telemetryCard("last_z", formatNumber(state.lastZ), "#42d883")}
-    ${telemetryCard("threshold_reached", state.thresholdReached === null ? "--" : String(state.thresholdReached), "#f5b84c")}
-    ${telemetryCard("current status", state.currentAction, "#9a7cff")}
+    ${telemetryCard("当前节点", vehicle.displayName || vehicle.id, "#36c7f4")}
+    ${telemetryCard("当前状态", state.currentAction, "#9a7cff")}
+    ${telemetryCard("动作最高高度", formatNumber(state.maxAltitude, 1, " m"), "#36c7f4")}
+    ${telemetryCard("向下坐标 Z", formatNumber(state.lastZ, 1, " m"), "#42d883")}
+    ${telemetryCard("达到动作阈值", state.thresholdReached == null ? "--" : state.thresholdReached ? "是" : "否", "#f5b84c")}
+    ${telemetryCard("电量", formatNumber(vehicle.batteryPercent, 0, "%"), "#42d883")}
   `;
 }
 
@@ -2519,6 +2650,7 @@ function telemetryDetail(vehicle, action) {
 
 function backendPage() {
   const api = runtimeApiStatus();
+  const dataSource = dataSourceStatus();
   const vehicle = selectedVehicle();
   const backend = backendStatus(vehicle);
   const selectedProbe = state.runtimeSnapshot?.backend_statuses?.find((item) => item.node_id === vehicle?.id);
@@ -2548,7 +2680,7 @@ function backendPage() {
         ${panel("指定节点动作", `<div class="form-grid"><div class="field"><label for="action-node">目标载具</label><select id="action-node" onchange="selectVehicle(this.value)">${state.fleet.map((item) => `<option value="${esc(item.id)}" ${item.id === state.selectedUav ? "selected" : ""}>${esc(item.id)} · SYS ${item.systemId ?? "-"}</option>`).join("")}</select></div><div class="field"><label for="action-altitude">目标相对高度 altitude_m</label><input id="action-altitude" type="number" min="1" max="120" step="0.5" value="${state.targetAltitude.toFixed(1)}" onchange="setTargetAltitude(this.value)"></div><div class="field"><label>MAVLink Identity</label><input value="${esc(`${vehicle?.systemId ?? "-"}/${vehicle?.componentId ?? "-"}`)}" readonly></div></div><div class="action-buttons"><button class="button" onclick="checkBackend()" ${!vehicle || state.apiStatus !== "live" ? "disabled" : ""}>Check Backend</button><button class="button primary" data-action="takeoff" onclick="runOperationalTakeoff()" ${!lifecycleReady || !takeoffPermission.allowed ? "disabled" : ""}>正式起飞</button><button class="button" data-action="smoke" onclick="runSmokeTakeoff()" ${!lifecycleReady || !takeoffPermission.allowed ? "disabled" : ""}>Smoke Test</button><button class="button warn" data-action="land" onclick="runLand()" ${!lifecycleReady || !landPermission.allowed ? "disabled" : ""}>受控降落</button></div><div class="control-notes">${badge(lifecycleReady ? "LIFECYCLE 1.1" : "正式动作接口暂不支持", lifecycleReady ? "green" : "amber")}<span class="small">TAKEOFF：${esc(takeoffPermission.reason)}</span><span class="small">LAND：${esc(landPermission.reason)}</span><span class="small">保持：${esc(holdState)}</span><span class="small">Smoke 为独立阈值测试；本控制台不请求自动降落。</span></div>`)}
         ${panel("动作界面规划", '<p class="small">前往航点、保持位置与返航的主控台入口规划中。</p>')}
         ${panel(`动作生命周期 ${liveAction ? badge(liveAction.status.toUpperCase(), lifecycleColor(liveAction.status)) : badge("NO ACTION", "amber")}`, `${actionLifecycleView(liveAction)}<div class="action-identity"><span>node ${esc(liveAction?.node_id || "unknown")}</span><span>request ${esc(liveAction?.request_id || "unknown")}</span><span>action ${esc(liveAction?.action_id || "unknown")}</span><span>trace ${esc(liveAction?.trace_id || "unknown")}</span></div>${liveAction?.client_status ? `<div class="small">${esc(liveAction.client_status)}</div>` : ""}${liveAction?.failure_reason ? `<div class="inline-error">${esc(liveAction.failure_reason)}</div>` : ""}`)}
-        ${panel(`实时遥测与动作证据 ${badge(state.dataStatus.toUpperCase(), dataSourceStatus().color)}`, telemetryDetail(vehicle, liveAction))}
+        ${panel(`实时遥测与动作证据 ${badge(dataSource.label, dataSource.color)}`, telemetryDetail(vehicle, liveAction))}
         ${panel("所选节点 Action JSON", `<pre class="json">${esc(JSON.stringify(liveAction || { data_source: "unavailable", node_id: vehicle?.id || null }, null, 2))}</pre>`, "scroll action-json-panel")}
         ${panel("关联事件", actionEvents.length ? `<table class="table"><thead><tr><th>时间</th><th>类型</th><th>节点</th><th>摘要</th></tr></thead><tbody>${actionEvents.map((event) => `<tr><td>${esc(eventTime(event.timestamp))}</td><td>${badge(event.event_type || event.type || "EVENT", eventColor(event.severity, event.event_type || event.type))}</td><td>${esc(event.node_id || "unknown")}</td><td>${esc(event.summary || event.code || "unknown")}<details><summary>原始 JSON</summary><pre class="json">${esc(JSON.stringify(event, null, 2))}</pre></details></td></tr>`).join("")}</tbody></table>` : `<div class="empty-state">当前 action 暂无可关联事件</div>`, "scroll")}
         ${panel("Backend 健康与探测", `<table class="table"><tr><th>组件</th><th>状态</th><th>Probe</th><th>来源</th></tr><tr><td>${esc(runtimeService)}</td><td>${badge(api.label, api.color)}</td><td>${esc(state.runtimeHealth?.status || "not_checked")}</td><td>GET /api/health</td></tr><tr><td>px4_sitl_backend</td><td>${badge(backend.label, backend.color)}</td><td>${esc(probeCode)}</td><td>${esc(readiness)}</td></tr><tr><td>hardware_backend</td><td>${badge("未接入", "amber")}</td><td>N/A</td><td>配置占位</td></tr></table>`)}
@@ -2558,8 +2690,9 @@ function backendPage() {
 }
 
 function adapterTopology() {
+  const api = runtimeApiStatus();
   const adapters = [
-    ["Runtime HTTP", state.apiStatus === "live" ? "LIVE" : "OFFLINE", state.runtimeHealth?.version || "--", state.apiStatus === "live" ? "green" : "amber"],
+    ["Runtime HTTP", api.label, state.runtimeHealth?.version || "--", api.color],
     ["MAVLink Adapter", state.backendConnected ? "CONNECTED" : "IDLE", "px4_sitl", state.backendConnected ? "green" : "amber"],
     ["Vehicle Registry", `${state.fleet.length} NODES`, state.registryPayload?.source || "--", "cyan"],
   ];
@@ -2786,7 +2919,10 @@ function lightweightSimulationPayload(reply) {
   };
 }
 
-async function generateRequest(missionType, lightweight = false) {
+async function generateRequest(missionType) {
+  if (!["intent", "city"].includes(state.planningMode)) return;
+  const replay = state.lightweightSimulation;
+  const lightweight = state.planningMode === "city";
   const draft = state.templatePlan;
   if (stageMode || state.page !== "planning" || draft.inFlight || state.fixturePlan.executing) return;
   draft.reply = null;
@@ -2801,32 +2937,30 @@ async function generateRequest(missionType, lightweight = false) {
     renderTemplatePlan();
     return;
   }
-  const wasLightweight = Boolean(state.lightweightSimulation);
-  resetLightweightSimulation();
-  const replay = lightweight ? { payload: null, notice: "" } : null;
-  state.lightweightSimulation = replay;
+  if (replay) {
+    replay.payload = null;
+    replay.notice = "";
+  }
   // Runtime 对省略的模板键走规则识别，任务预览路由始终只读。
   const request = { objective: draft.objective };
   if (typeof missionType === "string" && missionType) request.mission_type = missionType;
   draft.inFlight = true;
   draft.error = null;
-  if (lightweight || wasLightweight) render();
-  else renderTemplatePlan();
+  renderTemplatePlan();
   try {
     const service = lightweight ? "青岚市预览" : "Runtime";
     const opts = {
       onSlow(maxWaitMs) {
+        if (state.templatePlan !== draft) return;
         draft.slowHint = `${service} 响应较慢，继续等待（最多 ${maxWaitMs / 1000} 秒）`;
         renderTemplatePlan();
       },
     };
     const api = window.SwarmRuntimeApi;
-    draft.reply = await callRuntime("plan", () => lightweight
-      ? api.previewQinglanCity(draft.objective, opts)
-      : api.planMission(request, opts), error => {
-      draft.error = error.kind === "timeout" ? `${service} 响应超时` : error.message;
-      return null;
-    }, { notifyFailure: false, reportLiveStatus: !lightweight });
+    const reply = await (lightweight ? api.previewQinglanCity(request.objective, opts) : api.planMission(request, opts));
+    if (state.templatePlan !== draft) return;
+    if (!lightweight) applyApiSuccess("plan", reply);
+    draft.reply = reply;
     if (lightweight && draft.reply) {
       const { contract_version, execution_authorized, intent_resolution, plan } = draft.reply;
       if (contract_version !== "1.0" || execution_authorized !== false) {
@@ -2836,20 +2970,24 @@ async function generateRequest(missionType, lightweight = false) {
       }
       if (draft.error) draft.reply = null;
     }
+  } catch (error) {
+    if (state.templatePlan !== draft) return;
+    if (!lightweight) applyApiFailure("plan", error, false);
+    draft.error = error.kind === "timeout" ? `${lightweight ? "青岚市预览" : "Runtime"} 响应超时` : error.message;
   } finally {
     draft.inFlight = false;
     draft.slowHint = "";
-    if (replay && state.lightweightSimulation === replay && state.page === "planning") {
-      replay.payload = lightweightSimulationPayload(draft.reply);
-      const intent = draft.reply?.intent_resolution;
-      if (!replay.payload && intent?.status === "resolved" && intent.reason_code !== "TARGET_REFERENCE_ONLY") {
-        replay.notice = "本次没有可播放的目标绑定，请查看 Runtime 结果。";
-      }
-    }
-    renderTemplatePlan();
-    if (replay?.payload && state.lightweightSimulation === replay) setPage("twin");
-    else render();
   }
+  if (replay && state.lightweightSimulation === replay && state.page === "planning") {
+    replay.payload = lightweightSimulationPayload(draft.reply);
+    const intent = draft.reply?.intent_resolution;
+    if (!replay.payload && intent?.status === "resolved" && intent.reason_code !== "TARGET_REFERENCE_ONLY") {
+      replay.notice = "本次没有可播放的目标绑定，请查看 Runtime 结果。";
+    }
+  }
+  renderTemplatePlan();
+  if (replay?.payload && state.lightweightSimulation === replay) setPage("twin");
+  else render();
 }
 
 function actionIdentifiers(nodeId, actionType) {
@@ -3598,7 +3736,8 @@ function renderRegions() {
  * 其它页面仍走整体重建。
  */
 function updatePageInPlace() {
-  if (state.page === "planning" && document.getElementById("semantic-preview-result")) {
+  if (state.page === "memory") return;
+  if (state.page === "planning") {
     // 后台探活不能重建当前的下拉列表或文件选择框。
     updateVehicleTableInPlace();
     renderFixtureProgress();
@@ -3621,16 +3760,11 @@ function updatePageInPlace() {
   updateVehicleTableInPlace();
   const telemetry = document.getElementById("selected-telemetry");
   if (telemetry) telemetry.innerHTML = telemetrySummary();
-  const summary = fleetSummary();
-  document.querySelectorAll("[data-metric='online']").forEach((node) => {
-    node.textContent = `${summary.online}/${summary.total}`;
-  });
-  document.querySelectorAll("[data-metric='armed']").forEach((node) => {
-    node.textContent = String(summary.armed);
-  });
-  document.querySelectorAll("[data-metric='issues']").forEach((node) => {
-    node.textContent = String(state.linkIssues ?? "--");
-  });
+  const health = document.getElementById("twin-node-health");
+  if (health) health.innerHTML = vehicleDiagramPanel();
+  for (const [key, value] of Object.entries(twinCounts())) {
+    document.querySelectorAll(`[data-metric='${key}']`).forEach(node => { node.textContent = String(value); });
+  }
 }
 
 function updateVehicleTableInPlace() {
@@ -3641,19 +3775,20 @@ function updateVehicleTableInPlace() {
 }
 
 function topbar() {
-  if (state.lightweightSimulation) return `
+  if (state.lightweightSimulation || state.page === "memory") return `
     <div class="brand"><div class="mark"></div><div class="brand-title">2026UAVSwarm Console</div></div>
-    ${badge("轻量仿真", "cyan")}`;
+    ${badge(state.page === "memory" ? "离线回放 · 只读" : "轻量仿真", "cyan")}`;
   const api = runtimeApiStatus();
   const dataSource = dataSourceStatus();
   const source = sourceLabel();
   const summary = fleetSummary();
   const now = new Date();
-  const fleetState = state.apiStatus === "checking"
-    ? "检查中"
-    : summary.total > 0 && summary.online === summary.total
-      ? "HEALTHY"
-      : summary.online > 0 ? "DEGRADED" : "OFFLINE";
+  const hasFleet = state.apiStatus === "live" && summary.total > 0 && ["live", "stale"].includes(state.dataStatus);
+  const fleetState = state.apiStatus === "checking" ? "检查中"
+    : !hasFleet ? "未知"
+    : state.dataStatus === "stale" ? "STALE"
+    : state.backendConnected && summary.online === summary.total ? "HEALTHY"
+    : summary.online > 0 ? "DEGRADED" : "OFFLINE";
   // 只返回 topbar 的**内容**，不返回 <header> 本身。
   //
   // <header class="topbar" id="slot-topbar"> 由 ensureShell() 建一次，且它必须是
@@ -3669,10 +3804,10 @@ function topbar() {
     <div class="brand"><div class="mark"></div><div class="brand-title">2026UAVSwarm Console</div></div>
     ${badge(source.text, source.color)}
     <div class="top-pill profile-pill">Ground Profile</div>
-    <div class="top-pill">Fleet Telemetry<strong class="${state.backendConnected ? "green" : "amber"}">${fleetState}</strong></div>
-    <div class="top-pill">在线节点<strong>${summary.online} / ${summary.total}</strong></div>
+    <div class="top-pill">集群遥测<strong class="${fleetState === "HEALTHY" ? "green" : "amber"}">${fleetState}</strong></div>
+    <div class="top-pill">在线节点<strong>${hasFleet && state.dataStatus === "live" ? `${summary.online} / ${summary.total}` : "—"}</strong></div>
     <div class="top-pill">目标载具<strong>${esc(state.selectedUav || "--")}</strong></div>
-    <div class="top-pill">当前 Action<strong>${esc(state.currentAction)}</strong></div>
+    <div class="top-pill">当前动作<strong>${state.selectedUav && hasCurrentTelemetry(selectedVehicle()) ? esc(state.currentAction) : "—"}</strong></div>
     <div class="top-pill">Runtime API<strong class="${api.color}">${api.label}</strong></div>
     <div class="top-pill">遥测状态<strong class="${dataSource.color}">${dataSource.label}</strong></div>
     <div class="top-actions">
@@ -3695,12 +3830,25 @@ function sidebar() {
 
 function setPage(page) {
   if (stageMode) return;
+  if (page === "memory") {
+    if (!["overview", "planning"].includes(state.page) || state.lightweightSimulation) return;
+    if (!window.SwarmTaskMemoryReplay) return notify("回放组件未加载", "请核对主控台静态文件。", "amber");
+    if (state.templatePlan.inFlight || state.sitlPreview.inFlight || state.fixturePlan.validating || runtimePollingRequired()) {
+      return notify("暂不能暂停 Runtime 刷新", "请等待当前请求或执行回执。", "amber");
+    }
+    // Pausing polling must not leave old telemetry or an approval gate marked fresh.
+    state.sitlHealthCurrent = false;
+    if (state.apiStatus === "live") markRuntimeStale();
+  }
   const leavingLightweight = state.lightweightSimulation && page !== "planning" && page !== "twin";
   if (leavingLightweight) {
-    resetLightweightSimulation();
+    switchPlanningDraft("intent");
   } else if (state.lightweightSimulation && state.page === "twin" && page === "planning") {
     state.lightweightSimulation.payload = null;
     postLightweightSimulation(null);
+  }
+  if (state.page === "planning" && page !== "planning" && state.templatePlan.inFlight) {
+    state.templatePlan = newTemplateDraft(state.templatePlan.objective);
   }
   if (page !== state.page) {
     planPreviewFrame = null;
@@ -3709,6 +3857,9 @@ function setPage(page) {
   state.page = page;
   if (page === "twin" && state.renderedPage !== "twin") state.simulationReady = false;
   render();
+  if (page === "memory") {
+    window.SwarmTaskMemoryReplay.mount(document.getElementById("memory-replay"), QINGLAN_PREVIEW_CATALOG, { esc, panel, badge });
+  }
   if (leavingLightweight && state.apiStatus === "checking") probeRuntime();
 }
 
@@ -3716,6 +3867,7 @@ function route() {
   const pages = {
     overview: overviewPage,
     planning: planningPage,
+    memory: memoryReplayPage,
     twin: twinPage,
     vehicle: vehiclePage,
     runtime: runtimePage,
@@ -3900,14 +4052,14 @@ window.addEventListener("message", (event) => {
     : `Runtime 快照由主控制台统一推送；${simulationAlignmentStatus().label}`;
   const headingBadge = document.querySelector(".twin-panel .badge");
   if (headingBadge) {
-    headingBadge.textContent = "CONNECTED";
+    headingBadge.textContent = "视图已连接";
     headingBadge.className = "badge green";
   }
   postVehicleSnapshot();
 });
 
 setInterval(async () => {
-  if (builtInDemo || state.lightweightSimulation) return;
+  if (builtInDemo || state.lightweightSimulation || state.page === "memory") return;
   if (state.apiStatus === "offline") {
     if (document.activeElement?.matches("input, textarea, select")) return;
     probeRuntime();
@@ -3920,7 +4072,7 @@ setInterval(async () => {
 }, 2000);
 
 setInterval(async () => {
-  if (builtInDemo || state.lightweightSimulation) return;
+  if (builtInDemo || state.lightweightSimulation || state.page === "memory") return;
   if (state.apiStatus !== "live") return;
   await syncRuntimeEvents({ notifyFailure: false });
   renderRuntimeUpdate();

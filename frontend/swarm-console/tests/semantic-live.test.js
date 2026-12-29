@@ -112,7 +112,7 @@ test("live inference posts only the original objective and reuses preview render
   assert.match(h.nodes["semantic-preview-result"].innerHTML, /本地文件导入/);
   assert.match(h.nodes["semantic-preview-result"].innerHTML, /导入模型记录（文件标注）/);
 
-  h.run('state.page="planning"');
+  h.run('setPlanningMode("research")');
   assert.match(h.run("route()"), /本地试推理/);
   assert.doesNotMatch(h.run("route()"), /<iframe/);
   h.run('state.page="twin"');

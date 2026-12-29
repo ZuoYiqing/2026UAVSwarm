@@ -204,6 +204,7 @@ async function getTwin(page) {
 
 async function beginValidation(page, objective) {
   await page.locator(".nav button[title='任务规划']").click();
+  await page.locator("[data-planning-mode='sitl']").click();
   await page.locator("#template-plan-objective").fill(objective);
   await page.getByRole("button", { name: "校验任务候选" }).click();
 }
@@ -288,7 +289,7 @@ try {
     const current = document.getElementById("simulation-frame").contentWindow;
     window.dispatchEvent(new MessageEvent("message", { source: current, origin: "http://127.0.0.1:5188", data }));
   }, { origin: twinOrigin, data: readyMessage });
-  assert.equal(await page.locator(".twin-panel .badge").textContent(), "WAITING");
+  assert.equal(await page.locator(".twin-panel .badge").textContent(), "等待视图连接");
   assert.deepEqual(await messages(frame), []);
   await releaseReady(page);
   assert.deepEqual(await waitForMessages(frame, 1), [null]);
@@ -377,6 +378,7 @@ try {
     const posts = [{ method: "POST", path: "/api/plans/preview" }];
     if (evidenceDir) await mkdir(evidenceDir, { recursive: true });
     await page.locator(".nav button[title='任务规划']").click();
+    await page.locator("[data-planning-mode='sitl']").click();
     await page.locator("#template-plan-objective").fill(request.objective);
     await page.getByRole("button", { name: "预览三机分工" }).click();
     const preview = sitlCapture.preview;
@@ -427,6 +429,7 @@ try {
         const manualReplay = { ...replay };
         const manual = await openConsole(false, "", manualReplay);
         await manual.page.locator(".nav button[title='任务规划']").click();
+        await manual.page.locator("[data-planning-mode='sitl']").click();
         await manual.page.locator("#template-plan-objective").fill(request.objective);
         await manual.page.getByRole("button", { name: "预览三机分工" }).click();
         const approve = manual.page.getByRole("button", { name: "确认开始 SITL" });
