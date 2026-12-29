@@ -1,0 +1,581 @@
+{
+  "schema": "independent-card-reference-v1",
+  "source": "independent-cards-v1",
+  "live": false,
+  "execution_authorized": false,
+  "clock": "same_host_monotonic_ms_relative_to_trial",
+  "runtime_commits": {
+    "1": "1d620647e83ea45c5296c9699e1988349273e5bc",
+    "2": "55515a9e615c48ffea9cab3ba56fc80eb8387aea"
+  },
+  "runs": [
+    {
+      "series": 1,
+      "case": "continue",
+      "run_id": "b4bbc89ad1ad4e71a0b5440a7ae0703c",
+      "passed": true,
+      "verified": 3,
+      "faults": [],
+      "outage": {
+        "after_exit_ms": 6547,
+        "ground_seq": 35,
+        "ground_head": "f9eb6b1f19c8e63be04b1118b42ca7712949b23fda922d9189a33bd49dd92f7c",
+        "before_start_ms": 10625,
+        "unchanged": true
+      },
+      "heads": {
+        "A": {
+          "seq": 35,
+          "sha256": "9993947d0564c0c62b480b835d0d697499d4d8e2c3f45cc675c033ac2231620f"
+        },
+        "B": {
+          "seq": 33,
+          "sha256": "ffc2003224e79ca6fb889aec44feb68d406668fc6a382df3c0f17f33ff04d512"
+        },
+        "C": {
+          "seq": 32,
+          "sha256": "c2792b59a743011b9cf98f3fb00263264c6ca9250d032fba5ea45ad7101ba7a6"
+        },
+        "G": {
+          "seq": 44,
+          "sha256": "a278b8e556031badabf247795b2dcc2942e41208ce78a13b968341116c4174e1"
+        }
+      },
+      "grant_commit": null,
+      "units": {
+        "blue": {
+          "offline_work": 7,
+          "offline_wait": 0,
+          "local_completed_ms": 10329,
+          "verified_ms": 12954,
+          "terminal_sealed_ms": 12954,
+          "duplicates": 0,
+          "final_node": "A",
+          "grants": []
+        },
+        "green": {
+          "offline_work": 1,
+          "offline_wait": 0,
+          "local_completed_ms": 7157,
+          "verified_ms": 13047,
+          "terminal_sealed_ms": 13047,
+          "duplicates": 0,
+          "final_node": "B",
+          "grants": []
+        },
+        "red": {
+          "offline_work": 4,
+          "offline_wait": 0,
+          "local_completed_ms": 8391,
+          "verified_ms": 13079,
+          "terminal_sealed_ms": 13079,
+          "duplicates": 0,
+          "final_node": "C",
+          "grants": []
+        }
+      }
+    },
+    {
+      "series": 1,
+      "case": "pause",
+      "run_id": "240df845da6d4480bd72ec4fc5b30852",
+      "passed": true,
+      "verified": 3,
+      "faults": [],
+      "outage": {
+        "after_exit_ms": 4203,
+        "ground_seq": 16,
+        "ground_head": "9f20a10215e3d13ee5bc62d8f9727a049084d8bc81d6c90e11145e875154fbff",
+        "before_start_ms": 6734,
+        "unchanged": true
+      },
+      "heads": {
+        "A": {
+          "seq": 54,
+          "sha256": "a37767b6bf30fb5e5093ba920fd97d5510efce783dd6cebb909a7075bc8a3c67"
+        },
+        "B": {
+          "seq": 54,
+          "sha256": "37b172416f841963201e12c58137d993cb5e52f7984be42b785ec63b3e423c5b"
+        },
+        "C": {
+          "seq": 55,
+          "sha256": "0301ae994c8a7bcbc5fc0de37e228493b0929da5da0d4aedf3a7b20bc7a46981"
+        },
+        "G": {
+          "seq": 91,
+          "sha256": "5043093cc6476189354795e664022eda81a5a88a819c8afa2ce716aadc4e753e"
+        }
+      },
+      "grant_commit": null,
+      "units": {
+        "blue": {
+          "offline_work": 0,
+          "offline_wait": 5,
+          "local_completed_ms": 12844,
+          "verified_ms": 12891,
+          "terminal_sealed_ms": 12891,
+          "duplicates": 0,
+          "final_node": "A",
+          "grants": []
+        },
+        "green": {
+          "offline_work": 0,
+          "offline_wait": 4,
+          "local_completed_ms": 10500,
+          "verified_ms": 10625,
+          "terminal_sealed_ms": 10625,
+          "duplicates": 0,
+          "final_node": "B",
+          "grants": []
+        },
+        "red": {
+          "offline_work": 0,
+          "offline_wait": 4,
+          "local_completed_ms": 11266,
+          "verified_ms": 11313,
+          "terminal_sealed_ms": 11313,
+          "duplicates": 0,
+          "final_node": "C",
+          "grants": []
+        }
+      }
+    },
+    {
+      "series": 1,
+      "case": "restart",
+      "run_id": "0ae7ad4a25fd4dcf82a0f34fe8f99341",
+      "passed": true,
+      "verified": 3,
+      "faults": [],
+      "outage": {
+        "after_exit_ms": 4672,
+        "ground_seq": 18,
+        "ground_head": "cfda4fcdf7b87a86d87f57457778ce7177d93a9589d6419e488a99e5afc52e73",
+        "before_start_ms": 8266,
+        "unchanged": true
+      },
+      "heads": {
+        "A": {
+          "seq": 44,
+          "sha256": "7b3568a88542b133e4295864b2ea8b1573ce3e78ab47053528f138469e0899b3"
+        },
+        "B": {
+          "seq": 48,
+          "sha256": "2b6a15e76315bf3c802979746011b0287c9f6901ae0a01ed74e0b61ad3f83a75"
+        },
+        "C": {
+          "seq": 47,
+          "sha256": "5234bcd622d2a947923d56713761849cc64272539288ad7b4440bc5ba1759868"
+        },
+        "G": {
+          "seq": 75,
+          "sha256": "41eac5f6d1b8a0df440be5dc89c5eb81dab7f4d1af13c46924bf33aa7269c277"
+        }
+      },
+      "grant_commit": null,
+      "units": {
+        "blue": {
+          "offline_work": 2,
+          "offline_wait": 1,
+          "local_completed_ms": 13407,
+          "verified_ms": 13453,
+          "terminal_sealed_ms": 13453,
+          "duplicates": 0,
+          "final_node": "A",
+          "grants": []
+        },
+        "green": {
+          "offline_work": 4,
+          "offline_wait": 0,
+          "local_completed_ms": 6500,
+          "verified_ms": 10500,
+          "terminal_sealed_ms": 10500,
+          "duplicates": 0,
+          "final_node": "B",
+          "grants": []
+        },
+        "red": {
+          "offline_work": 6,
+          "offline_wait": 0,
+          "local_completed_ms": 7657,
+          "verified_ms": 10610,
+          "terminal_sealed_ms": 10610,
+          "duplicates": 0,
+          "final_node": "C",
+          "grants": []
+        }
+      }
+    },
+    {
+      "series": 1,
+      "case": "handoff",
+      "run_id": "d6115def47e641bd949745128b22e075",
+      "passed": true,
+      "verified": 3,
+      "faults": [],
+      "outage": {
+        "after_exit_ms": 9907,
+        "ground_seq": 22,
+        "ground_head": "1fa970cbc7f04c343851789cfb144c47c9ced4e05345829c9f1b39cb44d71c29",
+        "before_start_ms": 12813,
+        "unchanged": true
+      },
+      "heads": {
+        "A": {
+          "seq": 63,
+          "sha256": "e2872095d81ae7711573c35cf10511274a702a1c6882789febdb3b70eeb9b139"
+        },
+        "B": {
+          "seq": 63,
+          "sha256": "07e2d903990e13f7628025b2860911491bc65bb779ba67d87ca7c85260ec8354"
+        },
+        "C": {
+          "seq": 65,
+          "sha256": "ef1ad07e12bebef006837e1715a78fe5f03a122a09a7eb6a465ec87d348be809"
+        },
+        "G": {
+          "seq": 96,
+          "sha256": "6c4573ac0c0a31755d7bef292e5b1b4a45429b1bb34e62e8b16c553b1e7c5922"
+        }
+      },
+      "grant_commit": {
+        "sha256": "e1c5c6c0950bccdd37c029ef1acadaef9471713644c4d22d85fde6e342e53629",
+        "seq": 26,
+        "at_ms": 16032,
+        "boot_id": "a23ce2cdd7974b0894445933ff161616"
+      },
+      "units": {
+        "blue": {
+          "offline_work": 2,
+          "offline_wait": 0,
+          "local_completed_ms": 22829,
+          "verified_ms": 22954,
+          "terminal_sealed_ms": 22954,
+          "duplicates": 0,
+          "final_node": "B",
+          "grants": [
+            {
+              "at_ms": 16032,
+              "completed": 4,
+              "from_node": "A",
+              "owner_epoch": 2,
+              "release_seq": 6,
+              "to_node": "B",
+              "values": [
+                0,
+                1,
+                2,
+                0
+              ]
+            }
+          ]
+        },
+        "green": {
+          "offline_work": 3,
+          "offline_wait": 0,
+          "local_completed_ms": 11532,
+          "verified_ms": 16032,
+          "terminal_sealed_ms": 16032,
+          "duplicates": 5,
+          "final_node": "B",
+          "grants": []
+        },
+        "red": {
+          "offline_work": 5,
+          "offline_wait": 0,
+          "local_completed_ms": 12641,
+          "verified_ms": 15938,
+          "terminal_sealed_ms": 15938,
+          "duplicates": 0,
+          "final_node": "C",
+          "grants": []
+        }
+      }
+    },
+    {
+      "series": 2,
+      "case": "continue",
+      "run_id": "5c1d9f0a426647f4a2910738b8eda594",
+      "passed": true,
+      "verified": 3,
+      "faults": [],
+      "outage": {
+        "after_exit_ms": 5594,
+        "ground_seq": 14,
+        "ground_head": "7e7af3bf57875edd028160c82781a4e5f655e3bd3a32a9792ddd18946d2f2857",
+        "before_start_ms": 11203,
+        "unchanged": true
+      },
+      "heads": {
+        "A": {
+          "seq": 26,
+          "sha256": "e22700b738965bdb91f1bd3df95a3604fa41d8dfee8cca9d2c911767dcf5528f"
+        },
+        "B": {
+          "seq": 25,
+          "sha256": "20bf637c6e8090cb8c017df7ec27d081841547ba6119091d98fc1adf9c3dd20f"
+        },
+        "C": {
+          "seq": 25,
+          "sha256": "510c0a08bb0100a03190a09ac0ba97cf824108b245a5eed35fdcbe5dd227fcaf"
+        },
+        "G": {
+          "seq": 21,
+          "sha256": "b0e91c75ec38aa95c5d42e2881b0a490789af7c17c203be5292dd55debd57fd0"
+        }
+      },
+      "grant_commit": null,
+      "units": {
+        "blue": {
+          "offline_work": 10,
+          "offline_wait": 0,
+          "local_completed_ms": 10938,
+          "verified_ms": 13578,
+          "terminal_sealed_ms": 13578,
+          "duplicates": 0,
+          "final_node": "A",
+          "grants": []
+        },
+        "green": {
+          "offline_work": 4,
+          "offline_wait": 0,
+          "local_completed_ms": 7844,
+          "verified_ms": 13563,
+          "terminal_sealed_ms": 13563,
+          "duplicates": 0,
+          "final_node": "B",
+          "grants": []
+        },
+        "red": {
+          "offline_work": 6,
+          "offline_wait": 0,
+          "local_completed_ms": 8844,
+          "verified_ms": 13531,
+          "terminal_sealed_ms": 13531,
+          "duplicates": 0,
+          "final_node": "C",
+          "grants": []
+        }
+      }
+    },
+    {
+      "series": 2,
+      "case": "pause",
+      "run_id": "280b95354a5a4b7982ff16a48880df12",
+      "passed": true,
+      "verified": 3,
+      "faults": [],
+      "outage": {
+        "after_exit_ms": 1250,
+        "ground_seq": 13,
+        "ground_head": "14342bec0f87d061449c372d25886c4b774353d454c5d96f3f88a5524dd8a6e8",
+        "before_start_ms": 3750,
+        "unchanged": true
+      },
+      "heads": {
+        "A": {
+          "seq": 46,
+          "sha256": "e607abd934bca8b0e53c684aca304dbeaeade920d213aa0484190665c85fb7d8"
+        },
+        "B": {
+          "seq": 46,
+          "sha256": "abb99cb249fb9fa5cf8eba157813305df7c9875325021213fdcc359b018967e1"
+        },
+        "C": {
+          "seq": 46,
+          "sha256": "3f06ffa34355530160ad3f8266b525e20273a0f516e9eda005f9517986473277"
+        },
+        "G": {
+          "seq": 83,
+          "sha256": "b48f05630c14e19cdee9123a6713d7824e431871c9094a5beca32f7f964062e1"
+        }
+      },
+      "grant_commit": null,
+      "units": {
+        "blue": {
+          "offline_work": 0,
+          "offline_wait": 4,
+          "local_completed_ms": 8031,
+          "verified_ms": 8140,
+          "terminal_sealed_ms": 8140,
+          "duplicates": 0,
+          "final_node": "A",
+          "grants": []
+        },
+        "green": {
+          "offline_work": 0,
+          "offline_wait": 4,
+          "local_completed_ms": 5656,
+          "verified_ms": 5797,
+          "terminal_sealed_ms": 5797,
+          "duplicates": 0,
+          "final_node": "B",
+          "grants": []
+        },
+        "red": {
+          "offline_work": 0,
+          "offline_wait": 4,
+          "local_completed_ms": 6484,
+          "verified_ms": 6500,
+          "terminal_sealed_ms": 6500,
+          "duplicates": 0,
+          "final_node": "C",
+          "grants": []
+        }
+      }
+    },
+    {
+      "series": 2,
+      "case": "restart",
+      "run_id": "8f9958bcabbb4aac8ab991d17f008ce3",
+      "passed": true,
+      "verified": 3,
+      "faults": [],
+      "outage": {
+        "after_exit_ms": 5782,
+        "ground_seq": 16,
+        "ground_head": "ddb2a61e3a7676e474beff14688389b11cb4debaa73933fdd86ccbc042acb037",
+        "before_start_ms": 9141,
+        "unchanged": true
+      },
+      "heads": {
+        "A": {
+          "seq": 44,
+          "sha256": "b861d7cb6033580957716eb4699a4567bf2750243f99a6bd043428415d981330"
+        },
+        "B": {
+          "seq": 46,
+          "sha256": "34dc321a803056dfc9501b050f875d3d131571f7d3db3f7c8a42c7cf300f45c1"
+        },
+        "C": {
+          "seq": 43,
+          "sha256": "42ab9f1ecf4fc18987795c366955004ab7a7cb9b7401e17b3ccbd570f8a699b9"
+        },
+        "G": {
+          "seq": 74,
+          "sha256": "558d8945d3ad9238cfe37b573ce64847a5f39fbcb1f90024a072c6f9a7e8451b"
+        }
+      },
+      "grant_commit": null,
+      "units": {
+        "blue": {
+          "offline_work": 2,
+          "offline_wait": 2,
+          "local_completed_ms": 13454,
+          "verified_ms": 13500,
+          "terminal_sealed_ms": 13500,
+          "duplicates": 0,
+          "final_node": "A",
+          "grants": []
+        },
+        "green": {
+          "offline_work": 4,
+          "offline_wait": 0,
+          "local_completed_ms": 7735,
+          "verified_ms": 10516,
+          "terminal_sealed_ms": 10516,
+          "duplicates": 0,
+          "final_node": "B",
+          "grants": []
+        },
+        "red": {
+          "offline_work": 6,
+          "offline_wait": 0,
+          "local_completed_ms": 9016,
+          "verified_ms": 10594,
+          "terminal_sealed_ms": 10594,
+          "duplicates": 0,
+          "final_node": "C",
+          "grants": []
+        }
+      }
+    },
+    {
+      "series": 2,
+      "case": "handoff",
+      "run_id": "2ef9769083224581aeccdac2cf18697d",
+      "passed": true,
+      "verified": 3,
+      "faults": [],
+      "outage": {
+        "after_exit_ms": 6078,
+        "ground_seq": 18,
+        "ground_head": "f4b750cfcd540ece006bd69521a9988b3e274efab1851f7ba0f3c2e29ec552a9",
+        "before_start_ms": 9125,
+        "unchanged": true
+      },
+      "heads": {
+        "A": {
+          "seq": 54,
+          "sha256": "233eae9648b657b1772a5afff9a6346b57550beee10511301076bbd16a993243"
+        },
+        "B": {
+          "seq": 51,
+          "sha256": "66a66704484f3d9c3d740959196008b16602b46036f981f521b2e077cf773aee"
+        },
+        "C": {
+          "seq": 54,
+          "sha256": "2be1127d7a9422048fe4093fe074a6dac6b69ff5c029176a4f6e1919b801a4c2"
+        },
+        "G": {
+          "seq": 88,
+          "sha256": "3721f03f1ecfb438cd71ae4cd2e4d095799f03538056621dd1a58255f9fdebe5"
+        }
+      },
+      "grant_commit": {
+        "sha256": "157feb40996260ff757c9b57d0d920b535a5388fe4afb7015919f6ca39ed3007",
+        "seq": 22,
+        "at_ms": 10797,
+        "boot_id": "2be8fa072eb64b0ca883d04c8de3c7bd"
+      },
+      "units": {
+        "blue": {
+          "offline_work": 2,
+          "offline_wait": 0,
+          "local_completed_ms": 15719,
+          "verified_ms": 15828,
+          "terminal_sealed_ms": 15828,
+          "duplicates": 0,
+          "final_node": "B",
+          "grants": [
+            {
+              "at_ms": 10797,
+              "completed": 4,
+              "from_node": "A",
+              "owner_epoch": 2,
+              "release_seq": 6,
+              "to_node": "B",
+              "values": [
+                0,
+                1,
+                2,
+                0
+              ]
+            }
+          ]
+        },
+        "green": {
+          "offline_work": 4,
+          "offline_wait": 0,
+          "local_completed_ms": 8156,
+          "verified_ms": 10797,
+          "terminal_sealed_ms": 10797,
+          "duplicates": 6,
+          "final_node": "B",
+          "grants": []
+        },
+        "red": {
+          "offline_work": 6,
+          "offline_wait": 0,
+          "local_completed_ms": 8953,
+          "verified_ms": 10703,
+          "terminal_sealed_ms": 10703,
+          "duplicates": 0,
+          "final_node": "C",
+          "grants": []
+        }
+      }
+    }
+  ]
+}

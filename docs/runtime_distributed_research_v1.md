@@ -6,12 +6,16 @@
 本文件不改变 [现有平台自治契约](platform_autonomy_contract_v1.md)。[示例数据](fixtures/runtime_distributed_research_v1.json)
 是可用 [R3 离线入口](runtime_research_review_v1.md) 复算的测试向量，不是实机或通信指标实验。
 
-### 两类实验不要混用
+### 三类实验不要混用
 
 第二个里程碑：[多节点断联与恢复实验](runtime_link_lab_v1.md) 使用独立的
 `distributed-lab-v1`，从输入生成节点决定、投递和交接，覆盖 D02、D05 的有限情况；
 也可用同一 R3 命令复算。下述 `distributed-research-trace-v1` 仍只接单归属代的旧记录，
 没有放宽原先的拒绝条件。两者均为隔离研究，不能签发任何平台动作。
+
+第三个里程碑：[独立进程与持久化恢复](runtime_process_lab_v1.md) 使用 `independent-cards-v1`，
+在同一主机上真实退出并重启地面进程，分别保存三个节点和地面的账本。只用 `process_trial --review`
+复核原目录；不可将摘要当作旧回放、仿真或实机证据，仍无执行授权。
 
 ### 首个复核器已落地的范围
 
