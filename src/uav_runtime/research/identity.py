@@ -67,7 +67,8 @@ def research_identity(kind: str, payload: dict) -> dict:
                 or payload.keys() & {"world", "format", "scene_id", "map_version", "catalog", "run_id"}):
             raise ValueError("lab_identity_mismatch")
         return dict(identity, source=m["source"], mode=payload["mode"], scene_id=None, map_version=None,
-                    frame=None, clock=m["clock"], cut=m.get("cut", "A"), **{k: m[k] for k in keys})
+                    frame=None, clock=m["clock"], cut=m.get("cut", "A"), load=m.get("load", "quiet"),
+                    **{k: m[k] for k in keys})
     if kind == "distributed-research-trace-v1":
         manifest = payload.get("manifest")
         keys = ("experiment_id", "run_id", "task_id", "revision", "unit_id", "case_id")

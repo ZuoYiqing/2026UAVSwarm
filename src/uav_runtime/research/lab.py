@@ -13,6 +13,7 @@ from .lab_score import score_unit
 PROFILES = ("clean", "limited", "lossy", "partition", "blackout")
 CASES = ("continue", "budget", "handoff")
 POLICIES = ("pause_on_loss", "bounded_local")
+LOADS = ("quiet", "full", "sampled")
 STEP, DEADLINE, END = 100, 6000, 12000
 SCHEMA = "distributed-lab-v1"
 POLICY_SHA = "78ee93e1f9b0f141f384e298e1347d20c2c40ebe67b16b6e102856338d8b85c5"
@@ -63,7 +64,8 @@ def _observe(report, unit, workers, ledger):
             previous = counts
         if not score["verified"] or row["ground"]["status"] == "conflict":
             verified_at = None
-        elif verified_at is None and row["ground"]["status"] == "reported_terminal":
+        elif (verified_at is None and ledger.terminal_sealed_ms is not None
+              and t >= ledger.terminal_sealed_ms):
             verified_at = t
         row["verified"] = verified_at is not None
     if ledger.conflicts:
@@ -75,12 +77,29 @@ def _observe(report, unit, workers, ledger):
     report["units"][unit] = dict(data, score=score)
 
 
-def run_lab(profile="partition", policy="bounded_local", case_id="continue", seed=17, *, cut="A"):
+def _background(link, now, load):
+    # Same 10 Hz, three-source workload. Only this disposable stream can be
+    # sampled at source; it never carries event, grant, seal or heartbeat data.
+    if load == "quiet" or load == "sampled" and now % 400:
+        return
+    for node in OWNERS.values():
+        sample = dict(kind="auxiliary", sample_ms=now, node=node, payload="")
+        size = len(json.dumps(sample, separators=(",", ":")).encode())
+        sample["payload"] = "." * (2048 - size)
+        link.send(now, node, "G", sample)
+
+
+def run_lab(profile="partition", policy="bounded_local", case_id="continue", seed=17, *, cut="A", load="quiet"):
     m = _manifest(profile, policy, case_id, seed)
+    if load not in LOADS:
+        raise ValueError("lab_load_invalid")
     link = LabLink(profile, seed, cut=cut)
     if cut != "A":
         m["cut"] = cut
         m["run_id"] += "-" + cut
+    if load != "quiet":
+        m["load"] = load
+        m["run_id"] += "-" + load
     report = dict(schema=SCHEMA, mode="isolated_fake", live=False, execution_authorized=False,
                   manifest=m, frames=[], units={})
     workers = {node: {} for node in OWNERS.values()}
@@ -99,6 +118,8 @@ def run_lab(profile="partition", policy="bounded_local", case_id="continue", see
 
     for now in range(0, END + STEP, STEP):
         for src, dst, msg in link.receive(now):
+            if msg["kind"] == "auxiliary":
+                continue
             unit = msg["unit_id"]
             if dst == "G":
                 ground[unit].ingest(now, src, msg)
@@ -119,6 +140,8 @@ def run_lab(profile="partition", policy="bounded_local", case_id="continue", see
         if now < END and now % 200 == 0:
             for ledger in ground.values():
                 ledger.feedback(now, link)
+        if now < END:
+            _background(link, now, load)
         units = []
         for unit, ledger in ground.items():
             # Display the last local holder until another node actually receives the grant.
@@ -146,7 +169,8 @@ def review_lab(report):
     m = report.get("manifest")
     if not isinstance(m, dict):
         raise ValueError("lab_manifest_invalid")
-    replay = run_lab(**{k: m.get(k) for k in ("profile", "policy", "case_id", "seed")}, cut=m.get("cut", "A"))
+    replay = run_lab(**{k: m.get(k) for k in ("profile", "policy", "case_id", "seed")},
+                     cut=m.get("cut", "A"), load=m.get("load", "quiet"))
     if compact_digest(replay) != compact_digest(report):
         raise ValueError("lab_replay_mismatch")
     return dict(replay["summary"], transport=replay["transport"]["stats"],
@@ -161,6 +185,7 @@ def main(argv=None):
     parser.add_argument("--case", choices=CASES, default="continue", dest="case_id")
     parser.add_argument("--seed", type=int, default=17)
     parser.add_argument("--cut", choices=("A", "B", "C", "all"), default="A")
+    parser.add_argument("--load", choices=LOADS, default="quiet")
     parser.add_argument("--output", type=Path, help="New local file, no overwrite")
     options = vars(parser.parse_args(argv))
     output = options.pop("output")

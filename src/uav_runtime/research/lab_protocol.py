@@ -143,6 +143,7 @@ class Ground:
         self.duplicates = 0
         self.grants = []
         self.proposals = []
+        self.terminal_sealed_ms = None
 
     def ingest(self, now, src, message):
         _valid_message(message, self.key, now, src)
@@ -196,6 +197,11 @@ class Ground:
                 error = "seal_mismatch"
         if error:
             self.conflicts.append(dict(at_ms=now, reason=error, message=message))
+        elif (not self.conflicts and stream is self.current and self.terminal_sealed_ms is None
+              and stream.aligned() and stream.log[-1]["kind"] == "result"):
+            # Historical completion has no freshness lease. This timestamp cannot
+            # restore live contact or authorize a transfer on a stale release.
+            self.terminal_sealed_ms = now
 
     def view(self, now):
         stream = self.current
