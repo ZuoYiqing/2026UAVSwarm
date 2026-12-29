@@ -55,6 +55,22 @@ def _audit():
     }
 
 
+def test_successful_cli_review_preserves_the_failure_and_deduplicates_identical_files(tmp_path, capsys):
+    import json
+    from uav_runtime.research.review import main
+
+    ids = []
+    for name in ("audit.json", "copy.json"):
+        path = tmp_path / name
+        path.write_bytes(json.dumps(_audit()).encode())
+        assert main([str(path)]) == 0
+        result = json.loads(capsys.readouterr().out)
+        assert result["result"] == "consistent" and result["summary"]["passed"] is False
+        assert result["execution_authorized"] is False and result["live"] is False
+        ids.append(result["review_id"])
+    assert ids[0] == ids[1]
+
+
 def test_same_scene_does_not_bind_catalog_geometry_and_world():
     replay = {"schema": "task-memory-replay-v1", "mode": "offline_replay", "dialogue_id": "d",
               "execution_authorized": False, "catalog_sha256": QINGLAN_CATALOG_SHA256,

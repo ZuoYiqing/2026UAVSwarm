@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from uav_runtime.research import drafts
-from uav_runtime.research.catalog import QINGLAN_CATALOG_SHA256
+from uav_runtime.research.catalog import QINGLAN_CATALOG_SHA256, QINGLAN_FLEET_DIGEST, catalog_digest, compact_digest
 from uav_runtime.research.drafts import DRAFT_ROOT, DraftError, TaskDrafts
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -29,6 +29,11 @@ def test_reviewed_algorithm_snapshot_has_one_import_redirect_and_no_other_edit()
     upstream = ROOT / "algorithm_lab/mission_llm_poc/src/uavswarm_llm_lab/task_memory.py"
     if upstream.is_file():
         assert original == upstream.read_text("utf-8")
+
+
+def test_producers_hash_the_same_catalog_with_different_separators():
+    assert catalog_digest(CATALOG) == QINGLAN_CATALOG_SHA256
+    assert compact_digest(CATALOG) == QINGLAN_FLEET_DIGEST != QINGLAN_CATALOG_SHA256
 
 
 def _open(app):
