@@ -11,6 +11,7 @@ from .fleet_replay import review_fleet
 from .catalog import QINGLAN_CATALOG_SHA256, compact_digest
 from .holdout import review_holdout
 from .identity import research_identity
+from .lab import SCHEMA as LAB_SCHEMA, review_lab
 from .memory_replay import review_memory
 from .motion_audit import review_motion
 from .safe_json import decode_object
@@ -18,6 +19,7 @@ from .trace import review_trace
 
 MAX_FILE_BYTES = 8 * 1024 * 1024
 _COMPANIONS = {
+    LAB_SCHEMA: (set(),),
     "distributed-research-trace-v1": (set(),),
     "task-memory-replay-v1": (set(), {"report"}),
     "qinglan-replay-v1": (set(), {"evidence"}),
@@ -28,6 +30,7 @@ _COMPANIONS = {
 
 def _kind(record: dict) -> str:
     matches = [name for name, match in (
+        (LAB_SCHEMA, record.get("schema") == LAB_SCHEMA),
         ("distributed-research-trace-v1", record.get("schema") == "distributed-research-trace-v1"),
         ("task-memory-replay-v1", record.get("schema") == "task-memory-replay-v1"),
         ("qinglan-replay-v1", record.get("format") == "qinglan-replay-v1"),
@@ -50,7 +53,9 @@ def review_bytes(raw: bytes, **companions: bytes) -> dict:
         raise ValueError("wrong_companions")
     identity = research_identity(kind, record)
     side = {key: decode_object(data, research_only=True) for key, data in companions.items()}
-    if kind == "distributed-research-trace-v1":
+    if kind == LAB_SCHEMA:
+        summary = review_lab(record)
+    elif kind == "distributed-research-trace-v1":
         summary = review_trace(record)
     elif kind == "task-memory-replay-v1":
         summary = review_memory(record, report_raw=companions.get("report"))
