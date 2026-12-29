@@ -58,7 +58,10 @@ def _city_scene(catalog: Any) -> dict[str, Any]:
 class QinglanPreview:
     """Request-independent, operator-supplied catalog; no flight or live state."""
 
-    def __init__(self, catalog_file: Path, *, model: LocalPreviewModel, enable_task_drafts: bool = False) -> None:
+    def __init__(self, catalog_file: Path, *, model: LocalPreviewModel, enable_task_drafts: bool = False,
+                 draft_model: bool = False) -> None:
+        if draft_model and not enable_task_drafts:
+            raise ValueError("--draft-model requires --enable-task-drafts")
         try:
             with catalog_file.open("rb") as stream:
                 raw = stream.read(MAX_CATALOG_BYTES + 1)
@@ -72,7 +75,7 @@ class QinglanPreview:
             raise ValueError("qinglan_catalog_invalid_json") from exc
         self._scene = _city_scene(catalog)
         self._model = model
-        self.drafts = TaskDrafts(catalog) if enable_task_drafts else None
+        self.drafts = TaskDrafts(catalog, model=model if draft_model else None) if enable_task_drafts else None
 
     def preview(self, objective: str) -> dict[str, Any]:
         resolution = resolve_preview_intent(objective, scene_id=_IDENTITY["scene_id"], scene=self._scene)
@@ -189,11 +192,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--catalog-file", type=Path, required=True, help="Trusted 3D Qinglan City catalog JSON")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--enable-task-drafts", action="store_true",
-                        help="Enable isolated, session-local Qinglan rule drafts (no execution)")
+                        help="Enable isolated, session-local Qinglan drafts (no execution)")
+    parser.add_argument("--draft-model", action="store_true",
+                        help="Ask the local model for edits to the last adopted draft; requires --enable-task-drafts")
     args = parser.parse_args(argv)
     try:
         preview = QinglanPreview(args.catalog_file, model=LocalPreviewModel(ModelPreviewConfig.from_env(os.environ)),
-                                 enable_task_drafts=args.enable_task_drafts)
+                                 enable_task_drafts=args.enable_task_drafts, draft_model=args.draft_model)
         server = create_server(preview, port=args.port)
     except ValueError as exc:
         parser.error(str(exc))

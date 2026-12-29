@@ -1,5 +1,6 @@
 """Session invariants with the real Qinglan directory and pinned algorithm."""
 from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -7,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from uav_runtime.research import drafts
+from uav_runtime.http import local_model_preview as lm
 from uav_runtime.research.catalog import QINGLAN_CATALOG_SHA256, QINGLAN_FLEET_DIGEST, catalog_digest, compact_digest
 from uav_runtime.research.drafts import DRAFT_ROOT, DraftError, TaskDrafts
 
@@ -29,6 +31,14 @@ def test_reviewed_algorithm_snapshot_has_one_import_redirect_and_no_other_edit()
     upstream = ROOT / "algorithm_lab/mission_llm_poc/src/uavswarm_llm_lab/task_memory.py"
     if upstream.is_file():
         assert original == upstream.read_text("utf-8")
+    model_source = (runtime / "research/_vendor_task_memory_model_v1.py").read_text("utf-8")
+    redirect = "from ._vendor_task_memory_v1 import Scene, Task"
+    assert model_source.count(redirect) == 1
+    original_model = model_source.replace(redirect, "from .task_memory import Scene, Task")
+    assert sha256(original_model.encode()).hexdigest() == "b1cb590dafe5cbbac88e12b9a0e527f59a9088907b79dd75c05bbb34761a0768"
+    model_upstream = upstream.with_name("task_memory_model.py")
+    if model_upstream.is_file():
+        assert model_upstream.read_text("utf-8") == original_model
 
 
 def test_producers_hash_the_same_catalog_with_different_separators():
@@ -117,3 +127,109 @@ def test_wrong_catalog_session_timeout_and_retirement(monkeypatch):
     app.handle(DRAFT_ROOT + "close", {"session_id": b})
     with pytest.raises(DraftError, match="expired"):
         _preview(app, b)
+
+
+def _edits(op, *ids):
+    return json.dumps({"edits": [{"op": op, "ids": ids}]})
+
+
+def test_model_receives_only_confirmed_context_and_can_resolve_new_phrasing(monkeypatch):
+    observed = []
+    replies = iter([_edits("append", 2, 4), _edits("swap"), _edits("reference", 2), _edits("clarify")])
+
+    def respond(request, config, timeout):
+        assert request["max_tokens"] == 160 and request["stream"] is False
+        assert request["response_format"]["json_schema"]["strict"] is True
+        assert [m["role"] for m in request["messages"]] == ["system", "user"]
+        payload = json.loads(request["messages"][1]["content"])
+        assert set(payload) == {"catalog", "previous", "objective"}
+        observed.append(payload)
+        return next(replies)
+
+    monkeypatch.setattr(lm, "_chat_content", respond)
+    app = TaskDrafts(CATALOG, model=lm.LocalPreviewModel())
+    sid = _open(app)
+    first = _preview(app, sid)
+    assert first["draft_model_enabled"] and first["revision"] == 0
+    assert first == _preview(app, sid)
+    _adopt(app, sid, first)
+    wording = "请将这两项目标顺序互换"
+    offline = TaskDrafts(CATALOG)
+    other = _open(offline)
+    _adopt(offline, other, _preview(offline, other))
+    assert _preview(offline, other, 2, 1, wording)["status"] == "clarify"
+    swap = _preview(app, sid, 2, 1, wording)
+    assert swap["turns"][-1]["candidate"]["targets"] == [STADIUM, TOWER]
+    ref = _preview(app, sid, 3, 1, "不对，测控塔这次只用来定位，不用核对。")
+    with pytest.raises(DraftError, match="stale"):
+        _adopt(app, sid, swap)
+    _adopt(app, sid, ref)
+    result = _preview(app, sid, 4, 2, "剩下那个也看一下。")
+    assert [p["previous"]["t"] for p in observed] == [[], [2, 4], [2, 4], [4]]
+    assert observed[-1]["previous"] == {"t": [4], "r": [2], "x": [2], "only": False}
+    assert result["status"] == "clarify" and result["turns"][-1]["question"]
+    assert result["revision"] == 2 and result["plan"] is None
+    for turn in result["turns"]:
+        assert turn["intent_source"] == "local_model" and turn["model_called"] and turn["model_adopted"]
+        assert turn["execution_authorized"] is False and turn["fallback_reason"] is None
+
+
+@pytest.mark.parametrize("reply", [
+    _edits("append", 5), _edits("append", 4, 2), _edits("append", True),
+    '{"edits":[],"edits":[]}', '{"action":"takeoff"}', "not json",
+])
+def test_invalid_model_edit_is_never_labeled_model_or_silently_applied(monkeypatch, reply):
+    monkeypatch.setattr(lm, "_chat_content", lambda *_: reply)
+    app = TaskDrafts(CATALOG, model=lm.LocalPreviewModel())
+    answer = _preview(app, _open(app))
+    turn = answer["turns"][0]
+    assert turn["intent_source"] == "rules" and turn["model_called"] and not turn["model_adopted"]
+    assert turn["raw_model_output"] == reply and turn["fallback_reason"] == "model_invalid_output"
+    assert turn["candidate"]["targets"] == [TOWER, STADIUM]
+    assert answer["revision"] == 0 and not answer["execution_authorized"]
+
+
+def test_conflict_precedes_inference_and_rejection_does_not_leak_prompt(monkeypatch):
+    def leak(request, *_):
+        return request["messages"][0]["content"]
+
+    monkeypatch.setattr(lm, "_chat_content", leak)
+    app = TaskDrafts(CATALOG, model=lm.LocalPreviewModel())
+    sid = _open(app)
+    first = _preview(app, sid)
+    assert first["turns"][0]["raw_model_output"] == "[redacted]"
+    _adopt(app, sid, first)
+    turn = _preview(app, sid, 2, 1, "只核对那个")["turns"][-1]
+    assert not turn["model_called"] and turn["status"] == "clarify" and turn["fallback_reason"] is None
+
+
+def test_inflight_isolation_and_late_response_cannot_commit(monkeypatch):
+    entered, finish, exited = Event(), Event(), Event()
+
+    def wait(*_):
+        entered.set()
+        try:
+            finish.wait(4)
+            return _edits("append", 2, 4)
+        finally:
+            exited.set()
+
+    monkeypatch.setattr(lm, "_chat_content", wait)
+    app = TaskDrafts(CATALOG, model=lm.LocalPreviewModel(lm.ModelPreviewConfig(timeout_s=0.35)))
+    a, b = _open(app), _open(app)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(_preview, app, a)
+        try:
+            assert entered.wait(2)
+            with pytest.raises(DraftError, match="draft_busy"):
+                _preview(app, a)
+            busy = _preview(app, b)["turns"][0]
+            assert not busy["model_called"] and busy["model_reason_code"] == "MODEL_BUSY"
+            reply = future.result(timeout=2)
+            timed = reply["turns"][0]
+            assert timed["model_called"] and timed["model_reason_code"] == "MODEL_TIMEOUT"
+            assert timed["intent_source"] == "rules" and timed["fallback_reason"] == "model_unavailable"
+        finally:
+            finish.set()
+    assert exited.wait(2)
+    assert app.handle(DRAFT_ROOT + "inspect", {"session_id": a}) == reply

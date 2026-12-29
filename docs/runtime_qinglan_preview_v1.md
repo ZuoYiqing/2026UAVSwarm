@@ -25,8 +25,35 @@ Content-Type: application/json
 ## 可选的多轮草稿（R1）
 
 在上面的命令末尾加 `--enable-task-drafts`。不启用时以下路径均为 404；不向 LIVE 转发。
-草稿使用算法侧的固定规则，不经过单轮模型，不导入回放。即使一台机器同时提供模型，
-草稿也如实返回 `intent_source=rules, model_called=false`。一次会话对应一份任务。
+只加此开关时仍使用固定规则，`intent_source=rules, model_called=false`。一次会话对应一份任务。
+需要多轮本机模型时再加 `--draft-model`，两个开关都必须提供：
+
+```powershell
+$env:PYTHONPATH = (Resolve-Path 'src').Path
+python -B -m uav_runtime.http.qinglan_preview_server --catalog-file frontend/swarm-console/simulation-3d/src/catalogs/qinglan-city-entities-v1.json --port 18767 --enable-task-drafts --draft-model
+```
+
+推理服务由操作者另外启动，复用上文配置。打开主控台的任务规划 → 多轮任务草稿，新建会话。
+首句“先巡检测控塔，再核对滨河体育场。”，采纳后输入“请将这两项目标顺序互换”，检查已确认仍为原序，
+新候选才是反序。再次明确采纳后，再输入“只核对那个”检查追问不增版。这里只是测试预期，不能预设模型一定答对。
+
+顶层 `draft_model_enabled` 只说明配置，不是调用成功。规则先阻断无法确定的初始范围、硬角色和指代冲突；
+可解析的任务以及规则不支持的后续表达（EDIT_UNRESOLVED）可交给模型。请求只有固定目录、上次用户采纳的
+有序 t/r/x/only 和本轮原话，不传上一候选、规则答案、历史答卷或评分标签。采用算法 `delta_clarify_v5`
+定义的 JSON edits；非法编号、改错对象、错误解除约束等整条拒绝。合法结果或明确的追问均可由模型提出，
+不必复现规则的答案。仅支持有限中文表达，合法性校验不是语义正确率保证。
+
+| 逐轮显示 | 判据 |
+|---|---|
+| 模型决定 | intent_source=local_model，model_called=true，model_adopted=true；可为 proposed 或 clarify，均不是用户采纳 |
+| 输入门禁或仅规则模式 | rules，无尝试、无降级原因 |
+| 模型忙、未启动或超时 | rules + model_unavailable；忙时未尝试。model_called 表示发起调用尝试，不保证服务收到或完成 |
+| 模型输出不合格 | rules + model_invalid_output；保留 model_reason_code，不把规则结果冒充模型 |
+
+另有 model_alias、model_latency_ms、raw_model_output（只取助手正文，截断、敏感内容遮盖）。
+追问的 question 为程序问句，不是模型原答。单轮与多轮共享一个本机推理槽；同一会话忙时 409 draft_busy，
+客户端稍后 inspect，不自动提交或重复采纳。推理默认预算 18 秒，页面应长于此；迟到的推理线程不能更新会话。
+
 本地 POST JSON、来源约束、请求大小同上。以下相对路径统一以 `/api/research/task-drafts/` 开头，字段严格匹配：
 
 | 操作 | 请求 | 语义 |
@@ -49,9 +76,11 @@ after、reason_code、question 以及采纳状态。用 `after` 判断**实际**
 仅本机进程内存，不跨进程共享、持久化或鉴别人类身份；调用方须在用户明确点选后才发 adopt。
 会话 ID 是本机访问凭据，不放 URL。没有执行入口，也不将脚本采纳计入会话。
 
-算法源为 `algorithm_lab/mission_llm_poc/src/uavswarm_llm_lab/task_memory.py` 的开发快照（无上游提交），
+算法源为 `algorithm_lab/mission_llm_poc/src/uavswarm_llm_lab/`（上游提交 `8847edf`）。
+`task_memory_model.py` 的原件 LF SHA-256 是 `b1cb590dafe5cbbac88e12b9a0e527f59a9088907b79dd75c05bbb34761a0768`，
+只重定向一处相对导入到随库的任务记忆副本。`task_memory.py` 的原件
 LF SHA-256 `1587c775f4615de14d3afd7c10bbee592dfdac18a9d512d055144cdc1ec64d21`。仅重定向一处导入至既有规则副本。
-`test_research_drafts.py` 还原导入并校验双摘要和存在时的上游文件；变更须显式复审。目录指纹是全目录
+`test_research_drafts.py` 还原导入并校验各摘要和存在时的上游文件；变更须显式复审。目录指纹是全目录
 `json.dumps(data, ensure_ascii=False, sort_keys=True, allow_nan=False)` 的 UTF-8 摘要，不是原始文件的字节摘要。
 
 ## 单轮预览取哪些字段

@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, replace
 from http.client import HTTPConnection, HTTPException
 import json
 import re
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 from time import monotonic
 from typing import Any
 
@@ -119,6 +119,11 @@ def _request_candidate(
             "json_schema": {"name": "read_only_preview_intent", "strict": True, "schema": _SCHEMA},
         },
     }
+    return _chat_content(request, config, timeout_s)
+
+
+def _chat_content(request: dict, config: ModelPreviewConfig, timeout_s: float) -> str:
+    """One bounded response envelope, shared by single-turn and task edits."""
     headers = {"Content-Type": "application/json"}
     if config.token:
         headers["Authorization"] = f"Bearer {config.token}"
@@ -228,10 +233,74 @@ def _validated_candidate(
     ))
 
 
+@dataclass(frozen=True)
+class DraftReply:
+    content: str | None
+    display_text: str | None
+    called: bool
+    alias: str
+    elapsed_ms: int
+    error: str | None
+
+
 class LocalPreviewModel:
     def __init__(self, config: ModelPreviewConfig | None = None) -> None:
         self._config = config or ModelPreviewConfig()
         self._slot = Lock()
+
+    def draft_reply(self, messages: list[dict], schema: dict) -> DraftReply:
+        """Only server-built messages enter this call. A late worker cannot change a draft."""
+        config = self._config
+        started = monotonic()
+        attempted = Event()
+
+        def result(error: str | None, raw: str | None = None) -> DraftReply:
+            display = _attempt(raw, error, config.token).raw_text
+            if raw and any(part in raw or json.dumps(part)[1:-1] in raw
+                           for msg in messages if msg["role"] == "system"
+                           for part in re.split(r"[。；\n]", msg["content"]) if len(part) >= 6):
+                display = "[redacted]"
+            return DraftReply(raw if error is None else None, display, attempted.is_set(),
+                              config.alias, int((monotonic() - started) * 1000), error)
+
+        if len(json.dumps(messages, ensure_ascii=False).encode("utf-8")) > MAX_MODEL_PAYLOAD_BYTES:
+            return result("MODEL_INPUT_TOO_LARGE")
+        if not self._slot.acquire(blocking=False):
+            return result("MODEL_BUSY")
+        request = {
+            "model": config.alias, "messages": messages, "temperature": 0, "seed": 11,
+            "stream": False, "max_tokens": 160,
+            "response_format": {"type": "json_schema", "json_schema": {
+                "name": "qinglan_task_edit", "strict": True, "schema": schema}},
+        }
+        pending: Future[str] = Future()
+
+        def infer() -> None:
+            try:
+                remaining = config.timeout_s - (monotonic() - started)
+                if remaining <= 0:
+                    raise TimeoutError()
+                attempted.set()
+                pending.set_result(_chat_content(request, config, remaining))
+            except Exception as exc:
+                pending.set_exception(exc)
+            finally:
+                self._slot.release()
+
+        try:
+            Thread(target=infer, name="draft-inference", daemon=True).start()
+        except RuntimeError:
+            self._slot.release()
+            return result("MODEL_THREAD_UNAVAILABLE")
+        try:
+            raw = pending.result(timeout=max(0.0, config.timeout_s - (monotonic() - started)))
+        except _InvalidOutput as exc:
+            return result(exc.reason, exc.raw_text)
+        except (TimeoutError, FutureTimeoutError):
+            return result("MODEL_TIMEOUT")
+        except (OSError, HTTPException):
+            return result("MODEL_UNAVAILABLE")
+        return result(None, raw)
 
     def select(
         self, objective: str, rule: PreviewIntentResolution, *, preserve_explicit_roles: bool = False,
