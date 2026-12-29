@@ -1,0 +1,71 @@
+{
+  "frozen_at": "42ce8dc7dbd2aae9314ce7284d5e03feb16d6a37",
+  "execution_authorized": false,
+  "sha256": {
+    "memory.json": "a1c3778d4b810173ab9b97f2cdd6b67ab806935c7361bc2c4091438ee65799b5",
+    "contrasts.json": "537af77213f7630f0c97782cbfb9f53bfc9381ced3bad0619b7eef780659077e",
+    "summary.json": "42d52d65b7a4962a44a2c5a69df985679fd1ae571c313ed013fb7f59bd66a81d",
+    "evaluation_lock.json": "7cd25b9243d7967ae4369f2169ea8a55ac3638965a2d49a9b2aae8c5fdeb9eac"
+  },
+  "counts": [
+    "local_finished",
+    "by_deadline",
+    "observed_by_deadline",
+    "verified",
+    "offline_work",
+    "owner_changes",
+    "accepted",
+    "conflicts",
+    "score_faults"
+  ],
+  "funnel": [
+    "voluntary",
+    "proposal",
+    "granted",
+    "accepted",
+    "progressed",
+    "verified",
+    "by_deadline",
+    "mandatory"
+  ],
+  "groups": {
+    "extended": {
+      "beats_B": true,
+      "counts": {
+        "A": [180,148,124,180,0,0,0,0,0],
+        "B": [200,188,188,200,374,0,0,0,0],
+        "Cplus": [200,188,176,200,290,0,0,0,0],
+        "early": [208,202,190,208,284,34,34,0,0],
+        "memory": [208,204,202,208,338,34,34,0,0],
+        "memory_no": [200,188,188,200,374,0,0,0,0]
+      },
+      "funnel": {
+        "A": [0,0,0,0,0,0,0,0],
+        "B": [0,0,0,0,0,0,0,0],
+        "Cplus": [0,0,0,0,0,0,0,0],
+        "early": [36,36,34,34,34,32,26,0],
+        "memory": [36,36,34,34,34,32,28,0],
+        "memory_no": [0,0,0,0,0,0,0,0]
+      }
+    },
+    "native": {
+      "beats_B": false,
+      "counts": {
+        "A": [159,153,145,159,0,16,16,0,0],
+        "B": [197,192,181,197,175,16,16,0,0],
+        "Cplus": [199,194,183,199,147,16,16,0,0],
+        "early": [197,188,172,197,137,20,20,0,0],
+        "memory": [197,192,181,197,171,16,16,0,0],
+        "memory_no": [197,192,181,197,175,16,16,0,0]
+      },
+      "funnel": {
+        "A": [0,0,0,0,0,0,0,24],
+        "B": [0,0,0,0,0,0,0,24],
+        "Cplus": [0,0,0,0,0,0,0,24],
+        "early": [12,8,4,4,4,4,1,24],
+        "memory": [4,0,0,0,0,0,0,24],
+        "memory_no": [0,0,0,0,0,0,0,24]
+      }
+    }
+  }
+}
