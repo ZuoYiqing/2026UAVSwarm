@@ -51,6 +51,8 @@ def test_only_explicit_adoptions_change_context_and_unclear_edits_preserve_it():
     app = TaskDrafts(CATALOG)
     sid = _open(app)
     one = _adopt(app, sid, _preview(app, sid))
+    assert one["identity"]["source"] == "research_draft"
+    assert one["identity"]["world_sha256"] is None and one["identity"]["live"] is False
     assert one["confirmed"]["targets"] == [TOWER, STADIUM]
     two = _preview(app, sid, 2, 1, "现在体育场优先，测控塔也保留。")
     assert two["confirmed"] == one["confirmed"]

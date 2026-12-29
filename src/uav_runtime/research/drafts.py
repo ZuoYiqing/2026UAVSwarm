@@ -10,6 +10,7 @@ import time
 
 from ._vendor_task_memory_v1 import Preview, Scene, TaskMemory
 from .catalog import QINGLAN_CATALOG_SHA256, catalog_digest
+from .identity import research_identity
 from .task_changes import task_changes
 
 DRAFT_ROOT = "/api/research/task-drafts/"
@@ -133,6 +134,7 @@ class TaskDrafts:
                 "catalog": dict(self.scene.identity), "catalog_sha256": self.scene.fingerprint,
                 "execution_authorized": False, "plan": None,
             }
+            result["identity"] = research_identity("task-draft-v1", result)
             if op == "close":
                 del self._sessions[sid]
                 return {**result, "status": "closed"}
