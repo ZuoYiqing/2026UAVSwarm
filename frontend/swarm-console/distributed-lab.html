@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>断联与恢复对账 · 2026UAVSwarm</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./distributed-lab.css">
+  <script defer src="./distributed-lab-contract.js"></script>
+  <script defer src="./distributed-lab.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap row">
+      <strong class="brand">2026UAVSwarm</strong>
+      <span>色卡分拣实验</span>
+      <span class="badge">离线只读 · 合成链路</span>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="row title">
+      <div>
+        <h1>断联与恢复对账</h1>
+        <p>对照同一时刻的本地决定、地面记录与独立核验。断联时，地面可能还不知道本地已完成。</p>
+      </div>
+      <div class="row">
+        <label class="primary file">导入试验 JSON
+          <input id="lab-file" type="file" accept=".json,application/json" aria-label="导入试验 JSON">
+        </label>
+        <button id="lab-clear" disabled>清空</button>
+      </div>
+    </div>
+    <div id="lab-error" role="alert"></div>
+    <noscript>请在浏览器中启用 JavaScript 以读取本地记录。</noscript>
+    <section id="lab-empty" class="panel empty">
+      <div class="swatches" aria-hidden="true"><i></i><i></i><i></i></div>
+      <h2 id="lab-prompt" role="status">选择一份本地色卡试验记录</h2>
+      <p>支持 <code>distributed-lab-v1</code>，每次查看一次试验。文件仅在当前页面读取。</p>
+      <p>导入后可播放 12 秒记录，或用方向键每次查看 100 毫秒的变化。</p>
+    </section>
+    <div id="lab-view" hidden>
+      <div class="panel replay">
+        <div class="row run">
+          <code id="lab-run"></code>
+          <span id="lab-meta"></span>
+        </div>
+        <div class="row playback">
+          <output id="lab-time" for="lab-timeline"></output>
+          <div class="row controls">
+            <button id="lab-prev" disabled>上一帧</button>
+            <button id="lab-play" class="primary" disabled>播放</button>
+            <button id="lab-next" disabled>下一帧</button>
+          </div>
+          <div class="row controls jumps">
+            <button id="lab-change" title="跳至下一次连接、归属、释放、地面状态或核验状态变化" disabled>下一处变化</button>
+            <button id="lab-deadline" disabled>看截止时刻</button>
+            <button id="lab-end" disabled>看最终汇总</button>
+          </div>
+        </div>
+        <input id="lab-timeline" aria-label="相对时间，毫秒" type="range" min="0" max="12000" step="100" value="0" disabled>
+        <div class="scale" aria-hidden="true"><span>0 s</span><span>3 s</span><span>6 s · 截止</span><span>9 s</span><span>12 s</span></div>
+      </div>
+      <div class="row caption">
+        <h2>逐项对照</h2><span id="lab-count"></span>
+      </div>
+      <div id="lab-cards"></div>
+      <section id="lab-summary" class="panel" hidden>
+        <div class="row">
+          <h2 tabindex="-1">全程汇总</h2>
+          <button id="lab-return">回到时间轴</button>
+        </div>
+        <dl id="lab-totals"></dl>
+        <p>按期完成只统计在 6 秒内本地完成且最终通过独立核验的色卡。重复消息不增加核验数。</p>
+      </section>
+      <details>
+        <summary>如何读这一帧</summary>
+        <p>每帧记录该时刻结束时的状态。先接收之前的消息并更新地面记录，再由节点作决定，最后记录独立评分。当刻发出的消息最早在下一帧可见。</p>
+        <p>本地显示当前持有者或最后释放者，连接状态取自该节点的观测。地面显示最后确认或仲裁的归属，连续序号表示已连续收到的事件数。交接时两边的节点和归属代数可能暂时不同。</p>
+        <p>地面收到结束报告和独立核验分开记录。未核验表示该帧还没有通过核验的证据。</p>
+      </details>
+    </div>
+    <footer>仅供逻辑节点色卡实验复盘。无执行授权，不接入 LIVE，结果不计入平台任务验收。</footer>
+  </main>
+  <template id="lab-card">
+    <article class="panel card">
+      <h3></h3>
+      <section data-local>
+        <div class="row"><h4>节点本地决定</h4><span class="link"></span></div>
+        <div class="row value"><strong></strong><span class="status"></span><code></code></div>
+        <div class="row progress"><progress></progress><b></b></div>
+        <small></small>
+      </section>
+      <section data-ground>
+        <h4>地面 G 当时已知</h4>
+        <div class="row value"><strong></strong><span class="status"></span><code></code></div>
+        <div class="row progress"><progress></progress><b></b></div>
+        <small></small>
+      </section>
+      <section data-verified>
+        <h4>独立核验</h4>
+        <strong></strong>
+        <small></small>
+      </section>
+    </article>
+  </template>
+</body>
+</html>

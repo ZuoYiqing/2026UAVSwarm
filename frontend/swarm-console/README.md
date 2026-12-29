@@ -20,6 +20,21 @@ http://localhost:5178/
 
 `5178` 是前端静态页面端口。关闭服务时，在运行命令的终端按 `Ctrl+C`。
 
+## 断联与恢复对账
+
+完全离线时，直接在 Chrome 或 Edge 中打开 [distributed-lab.html](./distributed-lab.html)。拷贝到另一台电脑时，将同目录的 `distributed-lab.css`、`distributed-lab.js`、`distributed-lab-contract.js` 一并带上。这个页面单独运行，无需启动服务、模型或三维。
+
+在已打开的主控台中，也可以点「任务规划 → 算法研究与回放 → 断联与恢复对账」。这会在当前标签页进入独立页面。主控台本身有 Runtime 探测，需要从打开浏览器起全程离线时请直接打开独立文件。用 HTTP 部署时请使用 localhost、127.0.0.1 或 HTTPS，以便浏览器校验单元标识。
+
+1. 点「导入试验 JSON」，选择一份 UTF-8 编码的 `distributed-lab-v1` 记录，文件最大 8 MiB。每次只读一次试验，汇总索引 `matrix.json` 和任务记忆记录不适用。只接受 `isolated_fake`、`live=false`、`execution_authorized=false`。换文件、清空或导入失败都会移除上一份记录。
+2. 从 0 到 12 秒共有 121 帧。拖动时间轴，或选中后用方向键每次移动 100 毫秒。「下一处变化」跳到连接、节点归属、释放、地面状态或独立核验有变化的帧。
+3. 本地一栏保留实际持有者或最后释放者。地面 G 一栏只显示当时记录的节点、进度和连续序号。`unknown` 表示地面无法确定当前状态，不能据此判失败。即使地面已仲裁，新节点也可能还没收到交接消息。
+4. 「看截止时刻」显示 6000 毫秒时掌握的信息。「看最终汇总」显示本地完成、最终核验、按期完成等统计。按期完成要求本地在截止前或截止时完成且最终核验通过。回看早期帧时隐藏全程汇总。
+
+页面核对试验身份、连续帧和事件证据，只投影文件中的决定与评分。单元标识用于检查记录是否错放，不能认证发布者或替代生产者的完整重演。结果只适用于合成链路下的逻辑节点分拣实验，不能作为平台任务、真实通信或飞行验收依据。
+
+在本目录运行 `npm run check` 和 `npm test`。浏览器回归使用本机已安装的 Playwright 和 Chrome。把环境变量 `UAVSWARM_LAB_SAMPLE` 指向生产者提供的 `partition-handoff.json`，同目录需有 `blackout-continue.json` 和 `all-blackout.json`，再运行 `node tests/distributed-lab.browser.mjs`。如需保存截图，设置 `UAVSWARM_LAB_EVIDENCE_DIR`。
+
 ## 任务态势与演示大屏
 
 在左侧选择「总览驾驶舱」，再点右上角的「实时大屏」或「离线演习」。大屏顶部的「返回主控台」回到总览。

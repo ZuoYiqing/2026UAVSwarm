@@ -1822,6 +1822,10 @@ function planningPage() {
         <div><strong>青岚市任务记忆</strong><p class="small">导入本地对话记录，逐轮比对任务、模型原答和评测标注。回放不调用模型。</p></div>
         <button class="button primary" onclick="setPage('memory')">多轮任务记忆回放</button>
       </section>
+      <section class="panel memory-entry">
+        <div><strong>色卡分拣实验</strong><p class="small">在独立离线页导入本地记录，逐帧对照节点决定、地面记录和独立核验。</p></div>
+        <a class="button" href="./distributed-lab.html" onclick="if (runtimePollingRequired()) { notify('暂不能离开主控台', '请等待当前请求或执行回执。', 'amber'); return false; }">断联与恢复对账</a>
+      </section>
       <div class="planning-algorithm">${semanticLivePanel()}${semanticPreviewPanel()}</div>
     </div>`;
   }

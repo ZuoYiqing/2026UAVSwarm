@@ -145,6 +145,7 @@ test("semantic preview reuses evidence on the planning and twin pages without Ru
   const h = harness();
   const runtimeBefore = h.calls.runtime.slice();
   h.run('setPlanningMode("research")');
+  assert.match(h.run("route()"), /href="\.\/distributed-lab\.html"[^>]*>断联与恢复对账/);
   assert.match(h.run("route()"), /离线算法证据 · 只读预览/);
   assert.doesNotMatch(h.run("route()"), /<iframe/);
 

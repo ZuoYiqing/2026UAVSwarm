@@ -165,13 +165,19 @@ try {
   await page.getByRole("button", { name: "多轮任务记忆回放", exact: true }).click();
   await page.locator("#memory-file").waitFor();
   assert.equal(await input.isVisible(), false);
+  await page.getByRole("button", { name: "退出并清空", exact: true }).click();
+  await switchTo("research");
+  await page.getByRole("link", { name: "断联与恢复对账" }).click();
+  await page.locator("#lab-empty").waitFor();
+  assert.equal(page.url(), origin + "/distributed-lab.html");
+  assert.equal(await page.locator("#lab-timeline").isDisabled(), true);
   assert.deepEqual(posts, [
     [intent, { objective: simpleText }], [city, { objective: reference }],
     [sitl, { objective: sitlText }], [city, { objective: routeText }], [city, { objective: routeText }],
   ]);
   assert.deepEqual(unexpected, []);
   assert.deepEqual(errors, []);
-  console.log("Planning workspaces passed: 4 tabs, isolated drafts, rejection and delayed reply, 5 intercepted previews, 0 execution requests.");
+  console.log("Planning workspaces passed: isolated drafts, delayed reply, offline lab link, 5 intercepted previews, 0 execution requests.");
 } finally {
   await browser.close();
 }
