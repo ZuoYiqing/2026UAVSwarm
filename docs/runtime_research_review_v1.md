@@ -17,6 +17,7 @@ python -B -m uav_runtime.research.review street-1440.json
 python -B -m uav_runtime.research.review medium/replay.json --evidence medium/evidence.json
 python -B -m uav_runtime.research.review holdout.json --protocol protocol.json --experience experience.json
 python -B -m uav_runtime.research.review motion-audit.json
+python -B -m uav_runtime.research.review docs/fixtures/runtime_distributed_research_v1.json
 ```
 
 - 退出 0：`research-review-v1 / result=consistent`，在下面写明的范围内结构及配对一致。**不等于原实验通过**。物理报告可同时为 `summary.passed=false`。
@@ -29,6 +30,7 @@ python -B -m uav_runtime.research.review motion-audit.json
 
 | 输入 | 身份、坐标与时钟 | 复核边界 |
 |---|---|---|
+| distributed-research-trace-v1 | fictional_logical_work，实验/运行/任务/修订/单元，relative_ms | [第二阶段示例](runtime_distributed_research_v1.md)：按观察者收件时间重建可见前缀、连续水位和缺口，评分与决策分开。不启用历史训练或真实归属切换 |
 | task-memory-replay-v1 | offline_replay，语义目录 + dialogue_id，轮次 | 检查逐轮 before/candidate/after、来源、修订、变化及追问。scripted_accept 是脚本采纳，错误也可能被带入下轮，绝非人工确认。原答组配 --report 时再查原件字节、模型与提示版本、逐轮原答/期望/判分；未配对 report_verified=false |
 | qinglan-replay-v1，qinglan-streets | demo，几何版本，ENU 米、相对毫秒 | 核对帧、平台、事件、内嵌决策时间及等待/接替标记。不把动画、断线停动或事件当遥测、物理交接或到达 |
 | qinglan-replay-v1，qinglan-fleet-lab | demo，几何版本、场景题、seed、run_id，ENU 米、相对毫秒 | 单读只说明帧；配 --evidence 再核对 replay 字节、配置、run、精确时间帧、assigned + kept 和归属。assignment_count 是跨帧观测数，不是完成数。无配套记录不能从帧反推原因 |

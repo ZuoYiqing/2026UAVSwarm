@@ -1,10 +1,23 @@
 """CLI safety and dispatch; no external datasets or service required."""
 import json
+from pathlib import Path
 import socket
 
 import pytest
 
 from uav_runtime.research import review
+
+
+def test_trace_is_an_isolated_record_not_a_live_experiment():
+    example = Path(__file__).resolve().parents[2] / "docs/fixtures/runtime_distributed_research_v1.json"
+    result = review.review_bytes(example.read_bytes())
+    assert result["identity"]["run_id"] == "continue-01"
+    assert result["identity"]["world_sha256"] is result["identity"]["scene_id"] is None
+    assert result["summary"]["count_by_cut"] == [0, 0, 0]
+    assert result["summary"]["verified_final"] == 1
+    assert result["execution_authorized"] is result["live"] is False
+    with pytest.raises(ValueError, match="wrong_companions"):
+        review.review_bytes(example.read_bytes(), report=b"{}")
 
 
 @pytest.mark.parametrize("raw, reason", [

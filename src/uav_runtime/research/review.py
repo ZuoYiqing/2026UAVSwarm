@@ -14,9 +14,11 @@ from .identity import research_identity
 from .memory_replay import review_memory
 from .motion_audit import review_motion
 from .safe_json import decode_object
+from .trace import review_trace
 
 MAX_FILE_BYTES = 8 * 1024 * 1024
 _COMPANIONS = {
+    "distributed-research-trace-v1": (set(),),
     "task-memory-replay-v1": (set(), {"report"}),
     "qinglan-replay-v1": (set(), {"evidence"}),
     "qinglan-motion": (set(),),
@@ -26,6 +28,7 @@ _COMPANIONS = {
 
 def _kind(record: dict) -> str:
     matches = [name for name, match in (
+        ("distributed-research-trace-v1", record.get("schema") == "distributed-research-trace-v1"),
         ("task-memory-replay-v1", record.get("schema") == "task-memory-replay-v1"),
         ("qinglan-replay-v1", record.get("format") == "qinglan-replay-v1"),
         ("qinglan-motion", "window_us" in record and "nodes" in record),
@@ -47,7 +50,9 @@ def review_bytes(raw: bytes, **companions: bytes) -> dict:
         raise ValueError("wrong_companions")
     identity = research_identity(kind, record)
     side = {key: decode_object(data, research_only=True) for key, data in companions.items()}
-    if kind == "task-memory-replay-v1":
+    if kind == "distributed-research-trace-v1":
+        summary = review_trace(record)
+    elif kind == "task-memory-replay-v1":
         summary = review_memory(record, report_raw=companions.get("report"))
     elif kind == "qinglan-replay-v1":
         summary = review_fleet(record, raw=raw, evidence=side.get("evidence"))

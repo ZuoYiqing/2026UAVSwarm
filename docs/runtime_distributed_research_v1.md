@@ -1,10 +1,27 @@
-# 第二阶段研究契约 v1（设计稿，未启用）
+# 第二阶段研究契约 v1（首个隔离复核器已实现）
 
 要验证的问题：**当各节点只能看到部分消息时，能否分清任务归属、执行事实与观察者的判断，并在消息恢复后给出可复算的解释？**
 
 首个实验仅对虚构的“分拣色卡”任务回放事件；不接设备、真实部署、飞行计划、执行授权或控制接口。
 本文件不改变 [现有平台自治契约](platform_autonomy_contract_v1.md)。[示例数据](fixtures/runtime_distributed_research_v1.json)
-是预期行为的测试向量，不是已经通过的实验，也不是 [R3 已支持的输入](runtime_research_review_v1.md)。
+是可用 [R3 离线入口](runtime_research_review_v1.md) 复算的测试向量，不是实机或通信指标实验。
+
+### 已落地的范围
+
+```powershell
+$env:PYTHONPATH = (Resolve-Path src).Path
+python -B -m uav_runtime.research.review docs/fixtures/runtime_distributed_research_v1.json
+python -B -m pytest -q tests/unit/test_research_trace.py
+```
+
+复核器只接受 `fictional_logical_work`、单个 K、固定 `example-only` 示例策略和空 history_id。每个表至多 2048 行、决策视图最多 64 条。按接收时间重建每个观察者的可见前缀，
+独立重算输入摘要、每源连续水位、归属认知和预期建议，再读取评分账本。没有调用真实算法服务、执行任务、实际注入丢包或写入平台数据库。
+相同输入副本不加分；换库、冲突、缺序、未独立核验均不得据此宣布成功。示例中的 `count_by_cut=[0,0,0]`、
+`duplicates=1`、`owner_changes=0`、`verified_final=1` 都来自输入事件的复算，不直接采用 expected。
+
+已覆盖 D01 可见性、D03 乱序重发、D04 跨身份、D06 缺证和失败。D02 只复核两种假设下的既有记录，
+不模拟节点行为；D05 只能判断建议、矛盾和拒绝未授权换代，尚无合法仲裁换代协议；D07 仅拒绝非空经验输入，
+尚无数据分区/训练防泄漏评估。以下其余要求是后续契约，不是已具备的分布式能力。
 
 ## 1. 先把三种事实分开
 

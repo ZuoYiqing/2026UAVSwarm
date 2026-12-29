@@ -57,6 +57,18 @@ def research_identity(kind: str, payload: dict) -> dict:
         "catalog_id": None, "catalog_sha256": None, "geometry_version": None,
         "geometry_sha256": None, "world_sha256": None, "live": False, "execution_authorized": False,
     }
+    if kind == "distributed-research-trace-v1":
+        manifest = payload.get("manifest")
+        keys = ("experiment_id", "run_id", "task_id", "revision", "unit_id", "case_id")
+        if (payload.get("schema") != kind or payload.get("execution_authorized") is not False
+                or payload.get("mode") not in ("isolated_fake", "light_demo")
+                or not isinstance(manifest, dict) or not all(k in manifest for k in keys)
+                or manifest.get("source") != "fictional_logical_work" or manifest.get("clock") != "relative_ms"
+                or payload.keys() & {"world", "format", "scene_id", "map_version", "catalog", "run_id"}):
+            raise ValueError("trace_identity_mismatch")
+        return dict(identity, source=manifest["source"], mode=payload["mode"], scene_id=None,
+                    map_version=None, frame=None, clock=manifest["clock"], **{k: manifest[k] for k in keys})
+
     if kind == "qinglan-history-v1":
         # An evaluation ledger does not bind a city, map, world, or vehicle run.
         if (payload.get("execution_authorized") is not False
