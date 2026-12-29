@@ -56,6 +56,8 @@ python -B -m uav_runtime.http.qinglan_preview_server --catalog-file frontend/swa
 
 ### 独立浏览器联验
 
+已完成的两组实测见[多轮任务草稿联验记录](runtime_multiturn_joint_check_20261229.md)，含版本、逐轮结果和证据摘要。
+
 配套分支：主控台 `codex/frontend-task-memory-replay@31792f3`、算法源
 `codex/algorithm-task-memory-preview@8847edf`，Runtime 已包含固定副本，不加载其他工作区的 Python 包。
 在主控台工作树用 `python -B -m http.server 5178 --bind 127.0.0.1 --directory frontend/swarm-console`
