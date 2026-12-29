@@ -54,6 +54,27 @@ python -B -m uav_runtime.http.qinglan_preview_server --catalog-file frontend/swa
 追问的 question 为程序问句，不是模型原答。单轮与多轮共享一个本机推理槽；同一会话忙时 409 draft_busy，
 客户端稍后 inspect，不自动提交或重复采纳。推理默认预算 18 秒，页面应长于此；迟到的推理线程不能更新会话。
 
+### 独立浏览器联验
+
+配套分支：主控台 `codex/frontend-task-memory-replay@31792f3`、算法源
+`codex/algorithm-task-memory-preview@8847edf`，Runtime 已包含固定副本，不加载其他工作区的 Python 包。
+在主控台工作树用 `python -B -m http.server 5178 --bind 127.0.0.1 --directory frontend/swarm-console`
+启动测试页面；另用本节双开关启动 18767。不要使用 LIVE 服务。Chrome 测试从 Runtime 工作树启动：
+
+```powershell
+$env:UAVSWARM_PLAYWRIGHT_ROOT = '<已安装 Playwright 的 simulation-3d 目录>'
+node scripts/verify_research_drafts_browser.mjs '<新的证据目录>' model_unavailable
+# 确认本机 4B 服务资源条件满足，按原配置单独启动并预热后，换一个空闲的输出路径：
+node scripts/verify_research_drafts_browser.mjs '<另一个新的证据目录>' local_model
+```
+
+脚本不启动模型、页面和 Runtime。测试只新建临时草稿、逐轮点击预览和采纳、核对状态后关闭；
+允许本机页面静态 GET 及五条草稿路径，拒绝其他请求，绝不代替用户操作真实任务。
+输出逐轮截图和去掉会话/提案 ID 的 summary.json。退出成功才算对应分支通过：
+降级组要求前两次尝试均不可用且由规则处理；实推组第二句特意用规则不支持的说法，
+前两轮必须都是模型决定且目标顺序正确。共同的第三句要求歧义追问、无尝试、不增加修订。
+运行时需另留模型进程和版本证据，不能拿本地代理或伪造模型当作真实推理。
+
 本地 POST JSON、来源约束、请求大小同上。以下相对路径统一以 `/api/research/task-drafts/` 开头，字段严格匹配：
 
 | 操作 | 请求 | 语义 |
