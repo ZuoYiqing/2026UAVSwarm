@@ -1,0 +1,448 @@
+{
+  "experiment": "adaptive-sort-v4",
+  "execution_authorized": false,
+  "runtime": "1397a31",
+  "protocol_sha256": "f7abc94f565b594ac2dc18d8133e0bda424fe2ad3194222e15a6e48165eb96c0",
+  "sha256": {
+    "training_lock.json": "4bd962d892af1c1ec891a87049bd61aec84a3b17b9d52b0c47074069ae4101a5",
+    "selection.json": "13b85ea4ad38ebf0e809ccff7c09d9903603dbcfaa3dc57dd355ca9e4c7c34f2",
+    "evaluation_lock.json": "849fad0b2a864f669864d42da2b9547fe35896364d2d375976bea3d01217bba0",
+    "summary.json": "14897500e77dfced4f7d925f87be8ea19941af442caf2756fcfe6ce29b6b46a0",
+    "overlap.json": "4c006af2574022782d106e33234b106f385eec35b32f7ca04584d16b25dfbb7c"
+  },
+  "training_conditions": 540,
+  "families": {
+    "extended": {
+      "conditions": 192,
+      "units": 576,
+      "stable": false,
+      "blocks": [
+        {
+          "block": 1,
+          "by_delta": 0,
+          "n": 48,
+          "passed": false,
+          "verified_delta": 4
+        },
+        {
+          "block": 2,
+          "by_delta": 8,
+          "n": 48,
+          "passed": true,
+          "verified_delta": 4
+        },
+        {
+          "block": 3,
+          "by_delta": 10,
+          "n": 48,
+          "passed": true,
+          "verified_delta": 4
+        },
+        {
+          "block": 4,
+          "by_delta": 10,
+          "n": 48,
+          "passed": true,
+          "verified_delta": 4
+        }
+      ],
+      "paired": {
+        "by_deadline": {
+          "losses": 0,
+          "ties": 164,
+          "wins": 28
+        },
+        "verified": {
+          "losses": 0,
+          "ties": 176,
+          "wins": 16
+        }
+      },
+      "leave_one": {
+        "clusters": 16,
+        "passed": true,
+        "worst_by_delta": 24,
+        "worst_verified_delta": 12
+      },
+      "overlap_and_credit": {
+        "ack_slips": {
+          "matched_v3": 0,
+          "n": 192,
+          "unique": 52
+        },
+        "first_chance": {
+          "matched_v3": 64,
+          "n": 304,
+          "unique": 16
+        },
+        "per_color": {
+          "blue": {
+            "by_deadline": 28,
+            "by_deadline_wins": 28,
+            "verified": 16,
+            "verified_wins": 16
+          },
+          "green": {
+            "by_deadline": 0,
+            "verified": 0
+          },
+          "red": {
+            "by_deadline": 0,
+            "verified": 0
+          }
+        },
+        "team_views": {
+          "matched_v3": 30,
+          "n": 192,
+          "unique": 68
+        }
+      },
+      "totals": {
+        "A": {
+          "local_finished": 500,
+          "by_deadline": 380,
+          "observed_by_deadline": 372,
+          "verified": 500,
+          "offline_work": 0,
+          "owner_changes": 0,
+          "accepted": 0,
+          "conflicts": 0,
+          "score_faults": 0,
+          "offered": 0,
+          "delivered": 0,
+          "consumed": 0,
+          "note_bytes": 0,
+          "voluntary_accepted": 0
+        },
+        "B": {
+          "local_finished": 544,
+          "by_deadline": 494,
+          "observed_by_deadline": 494,
+          "verified": 544,
+          "offline_work": 910,
+          "owner_changes": 0,
+          "accepted": 0,
+          "conflicts": 0,
+          "score_faults": 0,
+          "offered": 0,
+          "delivered": 0,
+          "consumed": 0,
+          "note_bytes": 0,
+          "voluntary_accepted": 0
+        },
+        "Cplus": {
+          "local_finished": 544,
+          "by_deadline": 480,
+          "observed_by_deadline": 478,
+          "verified": 544,
+          "offline_work": 660,
+          "owner_changes": 0,
+          "accepted": 0,
+          "conflicts": 0,
+          "score_faults": 0,
+          "offered": 0,
+          "delivered": 0,
+          "consumed": 0,
+          "note_bytes": 0,
+          "voluntary_accepted": 0
+        },
+        "memory": {
+          "local_finished": 560,
+          "by_deadline": 542,
+          "observed_by_deadline": 524,
+          "verified": 560,
+          "offline_work": 814,
+          "owner_changes": 94,
+          "accepted": 94,
+          "conflicts": 0,
+          "score_faults": 0,
+          "offered": 0,
+          "delivered": 0,
+          "consumed": 0,
+          "note_bytes": 0,
+          "voluntary_accepted": 94
+        },
+        "gate": {
+          "local_finished": 560,
+          "by_deadline": 522,
+          "observed_by_deadline": 510,
+          "verified": 560,
+          "offline_work": 850,
+          "owner_changes": 36,
+          "accepted": 36,
+          "conflicts": 0,
+          "score_faults": 0,
+          "offered": 96,
+          "delivered": 80,
+          "consumed": 36,
+          "note_bytes": 127040,
+          "voluntary_accepted": 36
+        },
+        "wait_only": {
+          "local_finished": 544,
+          "by_deadline": 494,
+          "observed_by_deadline": 494,
+          "verified": 544,
+          "offline_work": 878,
+          "owner_changes": 0,
+          "accepted": 0,
+          "conflicts": 0,
+          "score_faults": 0,
+          "offered": 0,
+          "delivered": 0,
+          "consumed": 0,
+          "note_bytes": 0,
+          "voluntary_accepted": 0
+        },
+        "inquiry": {
+          "local_finished": 544,
+          "by_deadline": 494,
+          "observed_by_deadline": 494,
+          "verified": 544,
+          "offline_work": 878,
+          "owner_changes": 0,
+          "accepted": 0,
+          "conflicts": 0,
+          "score_faults": 0,
+          "offered": 96,
+          "delivered": 80,
+          "consumed": 0,
+          "note_bytes": 127040,
+          "voluntary_accepted": 0
+        },
+        "adaptive": {
+          "local_finished": 560,
+          "by_deadline": 522,
+          "observed_by_deadline": 510,
+          "verified": 560,
+          "offline_work": 842,
+          "owner_changes": 36,
+          "accepted": 36,
+          "conflicts": 0,
+          "score_faults": 0,
+          "offered": 96,
+          "delivered": 80,
+          "consumed": 36,
+          "note_bytes": 127040,
+          "voluntary_accepted": 36
+        }
+      }
+    },
+    "native": {
+      "conditions": 216,
+      "units": 648,
+      "stable": false,
+      "blocks": [
+        {
+          "block": 1,
+          "by_delta": 0,
+          "n": 54,
+          "passed": false,
+          "verified_delta": 0
+        },
+        {
+          "block": 2,
+          "by_delta": 0,
+          "n": 54,
+          "passed": false,
+          "verified_delta": 0
+        },
+        {
+          "block": 3,
+          "by_delta": -1,
+          "n": 54,
+          "passed": false,
+          "verified_delta": 0
+        },
+        {
+          "block": 4,
+          "by_delta": 2,
+          "n": 54,
+          "passed": true,
+          "verified_delta": 0
+        }
+      ],
+      "paired": {
+        "by_deadline": {
+          "losses": 1,
+          "ties": 213,
+          "wins": 2
+        },
+        "verified": {
+          "losses": 0,
+          "ties": 216,
+          "wins": 0
+        }
+      },
+      "leave_one": {
+        "clusters": 24,
+        "passed": false,
+        "worst_by_delta": -1,
+        "worst_verified_delta": 0
+      },
+      "overlap_and_credit": {
+        "ack_slips": {
+          "matched_v3": 0,
+          "n": 0,
+          "unique": 0
+        },
+        "first_chance": {
+          "matched_v3": 259,
+          "n": 282,
+          "unique": 44
+        },
+        "per_color": {
+          "blue": {
+            "by_deadline": 1,
+            "by_deadline_losses": 1,
+            "by_deadline_wins": 2,
+            "verified": 0
+          },
+          "green": {
+            "by_deadline": 0,
+            "verified": 0
+          },
+          "red": {
+            "by_deadline": 0,
+            "verified": 0
+          }
+        },
+        "team_views": {
+          "matched_v3": 105,
+          "n": 216,
+          "unique": 134
+        }
+      },
+      "totals": {
+        "A": {
+          "local_finished": 473,
+          "by_deadline": 457,
+          "observed_by_deadline": 432,
+          "verified": 473,
+          "offline_work": 0,
+          "owner_changes": 48,
+          "accepted": 48,
+          "conflicts": 0,
+          "score_faults": 0,
+          "offered": 0,
+          "delivered": 0,
+          "consumed": 0,
+          "note_bytes": 0,
+          "voluntary_accepted": 0
+        },
+        "B": {
+          "local_finished": 587,
+          "by_deadline": 577,
+          "observed_by_deadline": 534,
+          "verified": 587,
+          "offline_work": 572,
+          "owner_changes": 48,
+          "accepted": 48,
+          "conflicts": 0,
+          "score_faults": 0,
+          "offered": 0,
+          "delivered": 0,
+          "consumed": 0,
+          "note_bytes": 0,
+          "voluntary_accepted": 0
+        },
+        "Cplus": {
+          "local_finished": 588,
+          "by_deadline": 578,
+          "observed_by_deadline": 535,
+          "verified": 588,
+          "offline_work": 478,
+          "owner_changes": 48,
+          "accepted": 48,
+          "conflicts": 0,
+          "score_faults": 0,
+          "offered": 0,
+          "delivered": 0,
+          "consumed": 0,
+          "note_bytes": 0,
+          "voluntary_accepted": 0
+        },
+        "memory": {
+          "local_finished": 587,
+          "by_deadline": 577,
+          "observed_by_deadline": 534,
+          "verified": 587,
+          "offline_work": 559,
+          "owner_changes": 49,
+          "accepted": 49,
+          "conflicts": 0,
+          "score_faults": 0,
+          "offered": 0,
+          "delivered": 0,
+          "consumed": 0,
+          "note_bytes": 0,
+          "voluntary_accepted": 1
+        },
+        "gate": {
+          "local_finished": 587,
+          "by_deadline": 577,
+          "observed_by_deadline": 534,
+          "verified": 587,
+          "offline_work": 571,
+          "owner_changes": 48,
+          "accepted": 48,
+          "conflicts": 0,
+          "score_faults": 0,
+          "offered": 13,
+          "delivered": 0,
+          "consumed": 0,
+          "note_bytes": 8648,
+          "voluntary_accepted": 0
+        },
+        "wait_only": {
+          "local_finished": 587,
+          "by_deadline": 578,
+          "observed_by_deadline": 533,
+          "verified": 587,
+          "offline_work": 543,
+          "owner_changes": 48,
+          "accepted": 48,
+          "conflicts": 0,
+          "score_faults": 0,
+          "offered": 0,
+          "delivered": 0,
+          "consumed": 0,
+          "note_bytes": 0,
+          "voluntary_accepted": 0
+        },
+        "inquiry": {
+          "local_finished": 587,
+          "by_deadline": 578,
+          "observed_by_deadline": 533,
+          "verified": 587,
+          "offline_work": 543,
+          "owner_changes": 48,
+          "accepted": 48,
+          "conflicts": 0,
+          "score_faults": 0,
+          "offered": 13,
+          "delivered": 0,
+          "consumed": 0,
+          "note_bytes": 8648,
+          "voluntary_accepted": 0
+        },
+        "adaptive": {
+          "local_finished": 587,
+          "by_deadline": 578,
+          "observed_by_deadline": 533,
+          "verified": 587,
+          "offline_work": 543,
+          "owner_changes": 48,
+          "accepted": 48,
+          "conflicts": 0,
+          "score_faults": 0,
+          "offered": 13,
+          "delivered": 0,
+          "consumed": 0,
+          "note_bytes": 8648,
+          "voluntary_accepted": 0
+        }
+      }
+    }
+  }
+}

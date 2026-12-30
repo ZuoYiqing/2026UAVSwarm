@@ -1,0 +1,55 @@
+{
+  "training_sha256": "13b85ea4ad38ebf0e809ccff7c09d9903603dbcfaa3dc57dd355ca9e4c7c34f2",
+  "trials": 4156,
+  "evidence_sha256": "476228f14cd3949ee65bd8162f111654ea40ab95eb9eef2ad95b5f4bc028980f",
+  "policy": {
+    "blue/covered/far": {
+      "choice": "work",
+      "support": 190
+    },
+    "blue/covered/near": {
+      "choice": "work",
+      "support": 9
+    },
+    "blue/short/far": {
+      "choice": "offer3",
+      "support": 168
+    },
+    "blue/short/near": {
+      "choice": "work",
+      "support": 3
+    },
+    "green/covered/far": {
+      "choice": "work",
+      "support": 22
+    },
+    "green/covered/near": {
+      "choice": "work",
+      "support": 98
+    },
+    "green/short/far": {
+      "choice": "work",
+      "support": 14
+    },
+    "green/short/near": {
+      "choice": "work",
+      "support": 19
+    },
+    "red/covered/far": {
+      "choice": "wait3",
+      "support": 66
+    },
+    "red/covered/near": {
+      "choice": "work",
+      "support": 98
+    },
+    "red/short/far": {
+      "choice": "work",
+      "support": 45
+    },
+    "red/short/near": {
+      "choice": "work",
+      "support": 4
+    }
+  }
+}
