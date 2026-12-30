@@ -10,6 +10,7 @@ import time
 from uuid import uuid4
 
 from .catalog import compact_digest
+from . import process_gate as pg
 from .lab_protocol import Ground, OWNERS, Worker, take_over
 from .process_link import LocalHub, exchange
 from .process_memory import dump_ground, dump_workers, load_ground, load_workers
@@ -28,7 +29,7 @@ def clock(origin_ns):
 
 def provision(run_id, case, origin_ns):
     """Provision once. Nodes get local inputs, not a fault timeline or other logs."""
-    if case not in ("continue", "handoff", "restart", "pause"):
+    if case not in ("continue", "handoff", "restart", "pause", *pg.CASES):
         raise ValueError("unknown_process_case")
     stores = {n: uuid4().hex for n in (*PRIMARY, "G")}
     tasks = {}
@@ -48,6 +49,8 @@ def provision(run_id, case, origin_ns):
             base.update(ground_store=stores["G"], policy="pause_on_loss" if case == "pause" else "bounded_local",
                         budget=2 if node == "A" and case == "restart" else len(tasks[PRIMARY[node]]["cards"]),
                         release_after=4 if case == "handoff" and node == "A" else None)
+        if case in pg.CASES:
+            pg.configure(base, case, {k: task["key"] for k, task in tasks.items()})
         bindings[node] = base
     return bindings
 
@@ -68,12 +71,16 @@ class Actor:
     journal: Journal
     boot: str
     directory: Path
+    gate: pg.Gate | None = None
+    receipt: dict | None = None
 
     def now(self):
         return clock(self.binding["origin_ns"])
 
     def checkpoint(self, kind, memory, **context):
-        self.journal.append(self.now(), self.boot, kind, dict(memory=memory, **context))
+        if self.gate:
+            context["gate"] = self.gate.state
+        return self.journal.append(self.now(), self.boot, kind, dict(memory=memory, **context))
 
     def packet(self, rows):
         return dict(run_id=self.binding["run_id"], node=self.binding["node"],
@@ -88,6 +95,8 @@ class Actor:
             raise ValueError("process_identity_mismatch")
 
     def serve(self, token, crash_after_grant):
+        if self.binding["schema"] == pg.SCHEMA:
+            self.gate = pg.Gate(self.binding, self.boot)
         prior = self.journal.last
         if prior:
             ledgers = load_ground(prior["state"]["memory"])
@@ -105,7 +114,11 @@ class Actor:
                 raise ValueError("process_unknown_peer")
             self.validate(packet, peer, self.binding["peers"][peer])
             now = self.now()
-            for msg in packet["messages"]:
+            messages = packet["messages"]
+            uplink = None
+            if self.gate and messages[-1]["kind"] == "precheck":
+                uplink = messages.pop()["note"]
+            for msg in messages:
                 ledgers[msg["unit_id"]].ingest(now, peer, msg)
             if any(g.conflicts for g in ledgers.values()):
                 self.checkpoint("conflict", dump_ground(ledgers))
@@ -118,8 +131,12 @@ class Actor:
                 blue.consider(now, ledgers["green"])
             granted = len(blue.grants) > before
             # Persist the ordered receipt history and grant BEFORE producing a reply.
-            self.checkpoint("grant" if granted else "receive", dump_ground(ledgers),
-                            peer=peer, peer_boot=packet["boot_id"])
+            extra = {}
+            if self.gate:
+                downlink = self.gate.route(peer, packet["boot_id"], uplink, ledgers, now)
+                extra["transit"] = dict(at_ms=now, uplink=uplink, downlink=downlink)
+            record = self.checkpoint("grant" if granted else "receive", dump_ground(ledgers),
+                                     peer=peer, peer_boot=packet["boot_id"], **extra)
             if granted and crash_after_grant:
                 os._exit(GRANT_CRASH)  # isolated crash probe: not even one byte of this reply
             feedback = Packets(peer)
@@ -128,6 +145,9 @@ class Actor:
                 ledger.feedback(sent, feedback)
             replies = [msg for msg in feedback.items
                        if msg["kind"] != "grant" or {"A", "B"} <= fresh_peers]
+            if self.gate:
+                replies.append(dict(kind="gate_receipt", seq=record["seq"], note=downlink,
+                                    sent_ms=sent, head=record["sha256"]))
             return self.packet(replies)
 
         with LocalHub(token) as hub:
@@ -139,7 +159,8 @@ class Actor:
             while self.now() < 45000:
                 hub.poll(ingest, timeout=0.18)
 
-    def contact(self, slots, token):
+    def contact(self, slots, token, *, save=None):
+        self.receipt = None
         try:
             endpoint = json.loads((self.directory.parent / "endpoint.json").read_bytes())
         except OSError:
@@ -150,12 +171,30 @@ class Actor:
         now = self.now()
         for worker in slots.values():
             worker.upload(now, batch)
+        if self.gate:
+            primary = slots[PRIMARY[self.binding["node"]]]
+            note = self.gate.outgoing(primary, now)
+            if note:
+                # Durable one-shot outbox, even when G is gone and no reply exists.
+                save("outbox")
+                batch.items.append(dict(kind="precheck", note=note))
         reply = exchange(endpoint["port"], token, self.packet(batch.items), timeout=0.12)
         if reply is None:
             return None
         self.validate(reply, "G", self.binding["ground_store"])
         if reply["boot_id"] != endpoint["boot"]:
             raise ValueError("process_endpoint_changed")
+        ignored = False
+        if self.gate:
+            envelope = reply["messages"].pop()
+            received = self.now()
+            if (envelope["kind"] != "gate_receipt" or envelope["sent_ms"] > received
+                    or not reply["messages"] or any(m["sent_ms"] != envelope["sent_ms"]
+                                                    for m in reply["messages"])):
+                raise ValueError("bad_gate_receipt")
+            ignored = pg.slipped(self.binding, primary, received)
+            self.receipt = dict(**envelope, received_ms=received, ack_ignored=ignored)
+            self.gate.receive(envelope["note"], reply["boot_id"], received)
         for msg in reply["messages"]:
             unit = msg["unit_id"]
             if msg["kind"] == "grant" and self.binding["node"] == "B":
@@ -167,17 +206,19 @@ class Actor:
                     time.sleep(0.001)
                 task = self.binding["tasks"]["blue"]
                 take_over(self.now(), msg, slots, task["key"], task["cards"], self.binding["policy"])
-            elif msg["kind"] == "ack" and unit in slots:
+            elif msg["kind"] == "ack" and unit in slots and not ignored:
                 slots[unit].acknowledge(self.now(), msg)
         return reply["boot_id"]
 
-    def work(self, token):
+    def work(self, token, fault=None):
         b = self.binding
         node = b["node"]
         primary = PRIMARY[node]
-        if self.journal.last:
-            state = self.journal.last["state"]
-            slots = load_workers(state["memory"])
+        state = self.journal.last["state"] if self.journal.last else None
+        if b["schema"] == pg.SCHEMA:
+            self.gate = pg.Gate(b, self.boot, state["gate"] if state else None)
+        if state:
+            slots = load_workers(state["memory"], precheck=state["gate"] if self.gate else None)
             active = state["active"]
             next_step = state["next_step"]
             if (primary not in slots or any(w.node != node or w.policy != b["policy"]
@@ -195,8 +236,9 @@ class Actor:
             active, next_step = False, None
 
         def save(kind, peer_boot=None):
+            extra = {"receipt": self.receipt} if self.gate and kind == "contact" else {}
             self.checkpoint(kind, dump_workers(slots), active=active, next_step=next_step,
-                            peer_boot=peer_boot)
+                            peer_boot=peer_boot, **extra)
 
         save("boot")
         next_try = 0
@@ -206,27 +248,36 @@ class Actor:
             if active and now >= next_step:
                 for w in slots.values():
                     ready = b["release_after"] is None or len(w.values) < b["release_after"]
-                    w.step(now, ready=ready)
+                    if self.gate:
+                        self.gate.step(w, now, ready)
+                    else:
+                        w.step(now, ready=ready)
                 next_step = now + STEP_MS
                 save("decision")  # Commit both the debit and the product before any upload.
+                if fault == "after_release" and self.gate.state.get("closed") == "consumed":
+                    os._exit(76)
             if self.now() >= next_try:
                 start = self.now()
-                peer = self.contact(slots, token)
+                peer = self.contact(slots, token, save=save)
                 if peer is not None:
                     if not active and slots[primary].ack >= 1:
                         active, next_step = True, self.now() + STEP_MS
                     save("contact", peer)
+                    if fault == "after_confirm" and "confirm" in self.gate.state:
+                        os._exit(75)
+                    if fault == "after_accept" and "blue" in slots:
+                        os._exit(77)
                 elif last_peer is not None:
                     save("no_reply")
                 last_peer = peer
-                next_try = start + 160
+                next_try = start + (80 if self.gate else 160)
             time.sleep(0.012)
 
 
 def main():
     request = json.load(sys.stdin)  # One provisioning message only, followed by EOF.
     binding = request["binding"]
-    if (binding["schema"] != PROTOCOL or binding["node"] not in (*PRIMARY, "G")
+    if (binding["schema"] not in (PROTOCOL, pg.SCHEMA) or binding["node"] not in (*PRIMARY, "G")
             or binding["live"] is not False or binding["execution_authorized"] is not False):
         raise ValueError("invalid_process_binding")
     directory = Path.cwd()
@@ -235,7 +286,7 @@ def main():
         if binding["node"] == "G":
             actor.serve(request["token"], request["crash_after_grant"])
         else:
-            actor.work(request["token"])
+            actor.work(request["token"], request.get("fault") if binding["schema"] == pg.SCHEMA else None)
 
 
 if __name__ == "__main__":

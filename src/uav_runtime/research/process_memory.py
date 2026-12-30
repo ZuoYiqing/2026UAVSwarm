@@ -54,7 +54,7 @@ def dump_workers(slots: dict[str, Worker]) -> dict:
     return {"schema": "card-workers-v1", "units": {u: asdict(w) for u, w in slots.items()}}
 
 
-def _worker(row):
+def _worker(row, precheck=None):
     _check(row.keys() == {f.name for f in fields(Worker)})
     w = Worker(**row)
     _check(w.policy in ("bounded_local", "pause_on_loss") and _nat(w.epoch))
@@ -90,7 +90,22 @@ def _worker(row):
                      ("completed", w.events[mark]["completed"])):
             _check(_nat(v[k]) and v[k] == n)
         _check(type(v["connected"]) is bool and type(v["local_ready"]) is bool)
-        _check(choice in ("work", "wait", "release") and v["local_ready"] == (choice != "release"))
+        _check(choice in ("work", "wait", "release"))
+        if choice == "release" and v["local_ready"]:
+            # Only the new experiment can persist a voluntary release. Never
+            # reinterpret old-format capability failures as confirmations.
+            from .process_gate import valid, _extends
+            _check(precheck and (w.node, w.unit_id, w.epoch, w.policy)
+                   == ("A", "blue", 1, "bounded_local") and not v["connected"]
+                   and 0 < budget < len(w.cards) - v["completed"] and len(w.cards) - v["completed"] > 3)
+            m = precheck["confirm"]
+            _check(precheck["closed"] == "consumed" and precheck["release_ms"] == at
+                   and valid(m, "confirm", (w.key, precheck["green_key"]), at)
+                   and _extends(m, precheck["offer"]) and m["completed"] <= v["completed"]
+                   and m["a_boot"] == precheck["owner_boot"] and m["g_boot"] == precheck["release_ground"]
+                   and m["confirm_ms"] <= precheck["received_ms"] <= at)
+        else:
+            _check(v["local_ready"] == (choice != "release"))
         if choice == "wait":
             continue
         mark += 1
@@ -110,8 +125,8 @@ def _worker(row):
     return w
 
 
-def load_workers(data: dict) -> dict[str, Worker]:
-    slots = _restore(data, "card-workers-v1", _worker)
+def load_workers(data: dict, *, precheck=None) -> dict[str, Worker]:
+    slots = _restore(data, "card-workers-v1", lambda row: _worker(row, precheck))
     _check(len({w.node for w in slots.values()}) == len({w.policy for w in slots.values()}) == 1)
     if "blue" in slots and slots["blue"].epoch == 2:
         _check("green" in slots and slots["green"].events[-1]["kind"] == "result")
