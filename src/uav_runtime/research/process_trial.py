@@ -13,9 +13,15 @@ from uuid import uuid4
 
 from .lab_protocol import OWNERS
 from .process_actor import GRANT_CRASH, PRIMARY, PROTOCOL, clock, provision
+from .process_gate import CASES as GATE_CASES, SCHEMA as GATE_SCHEMA
 from .process_store import read_latest
 
-CASES = ("continue", "pause", "restart", "handoff")
+CASES = ("continue", "pause", "restart", "handoff", *GATE_CASES)
+_FAULTS = {
+    ("gate-cancel", "A"): ("after_confirm", 75),
+    ("gate-restart", "A"): ("after_release", 76),
+    ("gate-restart", "B"): ("after_accept", 77),
+}
 
 
 def _save(path, data):
@@ -53,6 +59,9 @@ class Trial:
         boot = uuid4().hex
         config = dict(binding=self.bindings[node], create=create, boot=boot,
                       token=self.secret, crash_after_grant=crash)
+        if self.case in GATE_CASES:
+            fault = _FAULTS.get((self.case, node))
+            config["fault"] = fault[0] if create and fault else None
         cwd = self.root / node
         env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[2]))
         started = self.now()
@@ -140,7 +149,27 @@ class Trial:
             self.start("A")
             self.wait(lambda: self.local("A")["budget"] == 0 and self.local("A")["decision"] == "wait",
                       "recovered_budget")
-        if self.case == "pause":
+        if self.case == "gate-restart":
+            # The old owner has exited. Require the new process to load the
+            # irrevocable release while the original ground head is frozen.
+            self.start("A")
+
+            def recovered_release():
+                row = self.latest("A")
+                if row["boot_id"] != self.active["A"][1]["boot_id"]:
+                    return False
+                if row["state"]["memory"]["units"]["blue"]["events"][-1]["kind"] != "released":
+                    raise RuntimeError("release_not_restored")
+                return self.now() - start >= 900 and all(
+                    self.local(n)["decision"] == "done" for n in ("B", "C"))
+
+            self.wait(recovered_release, "offline_release_recovered")
+        elif self.case == "gate-dark":
+            self.wait(lambda: self.local("A")["budget"] == 0
+                      and self.local("A")["decision"] == "wait"
+                      and all(self.local(n)["decision"] == "done" for n in ("B", "C")),
+                      "offline_offer_expired")
+        elif self.case == "pause":
             self.wait(lambda: self.now() - start >= 2300 and
                       all(self.local(n)["decision"] == "wait" for n in PRIMARY), "local_pause")
         else:
@@ -153,6 +182,42 @@ class Trial:
             raise RuntimeError("offline_ground_changed")
         self.outage.update(before_start_ms=self.now(), unchanged=True)
 
+    def wait_fault(self, node):
+        fault, code = _FAULTS[(self.case, node)]
+        self.wait(lambda: self.active[node][0].poll() is not None, fault, expected_exit=node)
+        if self.stop(node) != code:
+            raise RuntimeError(f"missing_fault_exit:{node}:{fault}")
+
+    def exercise_faults(self):
+        if self.case in ("gate-baseline", "gate-normal"):
+            return
+        if self.case in ("gate-cancel", "gate-restart"):
+            # Watch for the planned exit immediately, not after a wait that
+            # assumes the first A remains alive throughout the trial.
+            self.wait_fault("A")
+            if self.case == "gate-cancel":
+                self.start("A")
+                return
+            if self.local("A")["events"][-1]["kind"] != "released":
+                raise RuntimeError("missing_release_checkpoint")
+        else:
+            self.wait(self.all_started, "three_local_journals")
+        self.disconnected()
+        crash = self.case in ("handoff", "gate-restart")
+        self.start("G", crash=crash)
+        if crash:
+            self.wait(lambda: self.active["G"][0].poll() is not None,
+                      "grant_crash", expected_exit="G")
+            if self.stop("G") != GRANT_CRASH or self.latest("G")["kind"] != "grant":
+                raise RuntimeError("missing_grant_crash")
+            self.start("G")
+        if self.case == "gate-restart":
+            self.wait_fault("B")
+            blue = self.latest("B")["state"]["memory"]["units"].get("blue")
+            if not blue or blue["events"][-1]["kind"] != "accepted":
+                raise RuntimeError("missing_accept_checkpoint")
+            self.start("B")
+
     def run(self):
         completed = False
         try:
@@ -160,22 +225,15 @@ class Trial:
             self.wait(lambda: (self.root / "endpoint.json").is_file(), "bind_ground")
             for n in PRIMARY:
                 self.start(n)
-            self.wait(self.all_started, "three_local_journals")
-            self.disconnected()
-            self.start("G", crash=self.case == "handoff")
-            if self.case == "handoff":
-                self.wait(lambda: self.active["G"][0].poll() is not None,
-                          "grant_crash", expected_exit="G")
-                if self.stop("G") != GRANT_CRASH or self.latest("G")["kind"] != "grant":
-                    raise RuntimeError("missing_grant_crash")
-                self.start("G")
+            self.exercise_faults()
             self.wait(self.complete, "all_sealed_and_acknowledged")
             completed = True
         finally:
             for node in list(self.active):
                 self.stop(node)
             _save(self.root / "trial.json", dict(
-                schema=PROTOCOL, mode="isolated_processes", execution_authorized=False, live=False,
+                schema=GATE_SCHEMA if self.case in GATE_CASES else PROTOCOL,
+                mode="isolated_processes", execution_authorized=False, live=False,
                 run_id=self.run_id, case=self.case, bindings=self.bindings, origin_ns=self.origin,
                 processes=self.processes, outage=self.outage, driver_completed=completed,
             ))
