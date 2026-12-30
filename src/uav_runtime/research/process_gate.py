@@ -93,6 +93,14 @@ class Gate:
         if root and root["g_boot"] != peer:
             st.setdefault("closed", "ground_reboot")
 
+    def pending(self, now):
+        """Only the two workers with an outstanding note need faster service."""
+        st = self.state
+        root = st.get("offer") or st.get("ask")
+        return (root is not None and now <= root["opened_ms"] + OFFER_MS and "closed" not in st and
+                (self.node == "A" and "offer" in st and "confirm" not in st
+                 or self.node == "B" and "ask" in st and "sent_ms" not in st))
+
     def step(self, w, now, ready=True):
         st = self.state
         if (not self.enabled or (w.node, w.unit_id, w.epoch) != ("A", "blue", 1)

@@ -111,6 +111,15 @@ def test_both_source_deadlines_inclusive_transfer_does_not_extend_them():
     assert not valid(reply, "confirm", KEYS, 4801)
 
 
+def test_extra_polling_is_scoped_to_pending_notes():
+    p = Pair()
+    assert not p.g.pending(3300)
+    for gate in (p.a, p.b):
+        assert gate.pending(3300) and not gate.pending(4801)
+    p.confirm()
+    assert not p.a.pending(3421) and not p.b.pending(3421)
+
+
 def test_release_on_exact_decision_boundary_uses_both_source_times():
     p = Pair()
     for now in (3600, 4000, 4400):

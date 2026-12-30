@@ -227,7 +227,8 @@ def _ground(t, logs, lives):
                      and ledgers["green"].view(at)["status"] == "reported_terminal", "unsafe_grant")
             published = dict(sha256=compact_digest(grant), seq=r["seq"], at_ms=now, boot_id=boot)
         previous = ledgers
-    _require((published is not None) == (t["case"] in ("handoff", *pg.TRANSFER)), "handoff_missing")
+    if t["case"] != "gate-normal":
+        _require((published is not None) == (t["case"] in ("handoff", *pg.TRANSFER)), "handoff_missing")
     return previous, replies, published
 
 
@@ -350,7 +351,7 @@ def _unit(t, u, workers, ledger):
         _require(kinds[0] == "work" and kinds.count("work") == 2 and kinds[-1] == "wait"
                  and last["at_ms"] >= hi, "unproven_dark_expiry")
     elif case in pg.CASES and case != "gate-dark":
-        expected = "released" if u == "blue" and case in pg.TRANSFER else "result"
+        expected = "released" if u == "blue" and ledger.grants else "result"
         _require(last["kind"] == expected, "unexpected_gate_result")
     elif case == "pause":
         _require(set(kinds) == {"wait"} and last["at_ms"] >= hi, "pause_did_not_wait")
@@ -399,6 +400,8 @@ def _precheck(t, logs, workers, ledgers):
     w = workers["A"]["blue"]
     if case == "gate-baseline":
         _require(not hops and w.budget == 0 and not blue.grants, "baseline_changed")
+    elif case == "gate-normal" and not blue.grants:
+        _require("blue" not in workers["B"] and "release_ms" not in a, "unaccounted_release")
     elif case == "gate-dark":
         _require(len(hops) == 1 and hops[0]["received_ms"] is None
                  and t["outage"]["after_exit_ms"] < hops[0]["attempt_ms"] < t["outage"]["before_start_ms"]
@@ -420,7 +423,8 @@ def _precheck(t, logs, workers, ledgers):
                      and blue.grants[0]["at_ms"] >= a["release_ms"]
                      and workers["B"]["blue"].budget == 0, "unproven_transfer")
     successor = workers["B"].get("blue")
-    return dict(ack_ignored_ms=skipped, hops=hops, outcome=a.get("closed", "baseline"),
+    return dict(ack_ignored_ms=skipped, hops=hops,
+                outcome=a.get("closed", "baseline" if case == "gate-baseline" else "not_triggered"),
                 offer_id=a.get("offer", {}).get("offer_id"), release_ms=a.get("release_ms"),
                 released_count=len(w.values) if successor else None,
                 proposal_ms=blue.proposals[0]["at_ms"] if blue.proposals else None,
@@ -449,7 +453,11 @@ def audit_trial(directory: Path) -> dict:
         for unit in OWNERS:
             report["units"][unit] = _unit(t, unit, workers, ledgers[unit])
             report["verified"] += 1
-        report["passed"] = report["verified"] == len(OWNERS)
+        # A may have safely finished locally after a stale reply. Do not count
+        # that as a successful handoff or erase the three verified results.
+        if t["case"] == "gate-normal" and published is None:
+            report["faults"].append("handoff_missing")
+        report["passed"] = report["verified"] == len(OWNERS) and not report["faults"]
     except (OSError, StopIteration, TypeError, KeyError, ValueError, IndexError, AttributeError, RecursionError) as exc:
         reason = str(exc) if isinstance(exc, ValueError) else ""
         report["faults"].append(reason if re.fullmatch("[a-z_0-9]+", reason) else "invalid_trial_evidence")

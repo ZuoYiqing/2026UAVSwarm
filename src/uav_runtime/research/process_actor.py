@@ -254,6 +254,8 @@ class Actor:
                         w.step(now, ready=ready)
                 next_step = now + STEP_MS
                 save("decision")  # Commit both the debit and the product before any upload.
+                if self.gate and self.gate.pending(now):
+                    next_try = 0
                 if fault == "after_release" and self.gate.state.get("closed") == "consumed":
                     os._exit(76)
             if self.now() >= next_try:
@@ -270,7 +272,13 @@ class Actor:
                 elif last_peer is not None:
                     save("no_reply")
                 last_peer = peer
-                next_try = start + (80 if self.gate else 160)
+                # Keep B baseline and idle polls unchanged. An ask can arrive
+                # just before the owner's next beat. Do not spend another full
+                # poll waiting to send readiness, or stretch either deadline.
+                delay = 160
+                if self.gate and self.gate.pending(start):
+                    delay = 40 if node == "A" else 20
+                next_try = start + delay
             time.sleep(0.012)
 
 
