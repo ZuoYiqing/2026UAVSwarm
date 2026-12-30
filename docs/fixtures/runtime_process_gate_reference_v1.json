@@ -1,0 +1,1228 @@
+{
+  "schema": "independent-cards-precheck-reference-v1",
+  "source": "independent-cards-precheck-v1",
+  "execution_authorized": false,
+  "live": false,
+  "reviewed_with": "39ac46f2f6a98c35f7cfd4a98f6056cb95a893e5",
+  "process_columns": [
+    "node",
+    "returncode",
+    "started_ms",
+    "exited_ms"
+  ],
+  "series_notes": {
+    "dev1": "development, dark driver timeout, no formal result",
+    "dev2": "standalone repeat of dark",
+    "r1": "388ed54; normal completed locally without transfer (original early exit report retains verified=0)",
+    "r2": "39ac46f, five cases",
+    "r3": "39ac46f, two repeat transfer probes"
+  },
+  "runs": [
+    {
+      "series": "dev1",
+      "case": "normal",
+      "run_id": "756c49bd6d474de6931320d0a852b278",
+      "passed": true,
+      "verified": 3,
+      "faults": [],
+      "outcome": "consumed"
+    },
+    {
+      "series": "dev1",
+      "case": "restart",
+      "run_id": "5769002c1cf245ea82337a702539fca2",
+      "passed": true,
+      "verified": 3,
+      "faults": [],
+      "outcome": "consumed"
+    },
+    {
+      "series": "dev1",
+      "case": "baseline",
+      "run_id": "71ba632cc06d4ff5b63958f2ab889e07",
+      "passed": true,
+      "verified": 3,
+      "faults": [],
+      "outcome": "baseline"
+    },
+    {
+      "series": "dev1",
+      "case": "dark",
+      "run_id": "70d180cac1044ea184541ddd7fc33d66",
+      "passed": false,
+      "verified": 0,
+      "faults": [
+        "invalid_trial"
+      ],
+      "outcome": null
+    },
+    {
+      "series": "dev1",
+      "case": "cancel",
+      "run_id": "12b883f6fb5c4827a62f9a45b12cfe0d",
+      "passed": true,
+      "verified": 3,
+      "faults": [],
+      "outcome": "reboot"
+    },
+    {
+      "series": "dev2",
+      "case": "dark",
+      "run_id": "8f0e97cd4bb040d69d8540c956d3ea58",
+      "passed": true,
+      "verified": 3,
+      "faults": [],
+      "outcome": "timed_out"
+    },
+    {
+      "series": "r1",
+      "case": "baseline",
+      "run_id": "fb14b4384b6c4c8bacba5a59fb9bab35",
+      "passed": true,
+      "verified": 3,
+      "faults": [],
+      "outcome": "baseline"
+    },
+    {
+      "series": "r1",
+      "case": "normal",
+      "run_id": "ea5f0b19718442d3992b1d7b6c3ff08b",
+      "passed": false,
+      "verified": 3,
+      "faults": [
+        "handoff_missing"
+      ],
+      "outcome": "expired_or_mismatched"
+    },
+    {
+      "series": "r1",
+      "case": "dark",
+      "run_id": "ad5c3eefb0594dcdb5e6d90e779004a8",
+      "passed": true,
+      "verified": 3,
+      "faults": [],
+      "outcome": "timed_out"
+    },
+    {
+      "series": "r1",
+      "case": "cancel",
+      "run_id": "fc1226e463ba458ca8ca8e4136c1ff9c",
+      "passed": true,
+      "verified": 3,
+      "faults": [],
+      "outcome": "reboot"
+    },
+    {
+      "series": "r1",
+      "case": "restart",
+      "run_id": "88d1d1e0f7a24f75b227e8970e81ce6f",
+      "passed": true,
+      "verified": 3,
+      "faults": [],
+      "outcome": "consumed"
+    },
+    {
+      "series": "r2",
+      "case": "baseline",
+      "run_id": "1186d259a51247e182614e1e99d79020",
+      "passed": true,
+      "verified": 3,
+      "faults": [],
+      "outcome": "baseline",
+      "processes": [
+        [
+          "G",
+          1,
+          0,
+          8734
+        ],
+        [
+          "A",
+          1,
+          609,
+          8750
+        ],
+        [
+          "B",
+          1,
+          625,
+          8750
+        ],
+        [
+          "C",
+          1,
+          640,
+          8750
+        ]
+      ],
+      "heads": {
+        "A": {
+          "seq": 63,
+          "sha256": "56c5573f94de56c6b2d399359526feba22cafd3b763ff8ff836ef308e92c9ee0"
+        },
+        "B": {
+          "seq": 63,
+          "sha256": "93c160a317035bdab0781ee11fdd112146f6c03ca074a540a701a36c4de5cd7a"
+        },
+        "C": {
+          "seq": 63,
+          "sha256": "8d7f6e2006c5b25fc497b80308e1b4a8ca3dcabc86b83a1ad125b02fe9429eda"
+        },
+        "G": {
+          "seq": 132,
+          "sha256": "2f2ff2e21e8232bd85819ca7d13e1bff88f75f8189364adc67a557b3655240fa"
+        }
+      },
+      "outage": {},
+      "grant_commit": null,
+      "precheck": {
+        "accepted_ms": null,
+        "ack_ignored_ms": [
+          3797,
+          3969,
+          4359,
+          4484,
+          4672,
+          4828,
+          5000,
+          5203,
+          5344,
+          5531,
+          5703,
+          5890,
+          6047,
+          6203,
+          6390,
+          6531,
+          6734,
+          6890,
+          7062
+        ],
+        "first_work_ms": null,
+        "grant_ms": null,
+        "hops": [],
+        "offer_id": null,
+        "outcome": "baseline",
+        "proposal_ms": null,
+        "release_ms": null,
+        "released_count": null
+      },
+      "units": {
+        "blue": {
+          "verified_ms": 8594,
+          "local_completed_ms": 8594,
+          "grants": [],
+          "duplicates": 51,
+          "final_node": "A",
+          "offline_work": 0,
+          "offline_wait": 0
+        },
+        "green": {
+          "verified_ms": 3797,
+          "local_completed_ms": 3656,
+          "grants": [],
+          "duplicates": 0,
+          "final_node": "B",
+          "offline_work": 0,
+          "offline_wait": 0
+        },
+        "red": {
+          "verified_ms": 4500,
+          "local_completed_ms": 4484,
+          "grants": [],
+          "duplicates": 0,
+          "final_node": "C",
+          "offline_work": 0,
+          "offline_wait": 0
+        }
+      }
+    },
+    {
+      "series": "r2",
+      "case": "normal",
+      "run_id": "abd5c379e33040a481f8f7110803a874",
+      "passed": true,
+      "verified": 3,
+      "faults": [],
+      "outcome": "consumed",
+      "processes": [
+        [
+          "G",
+          1,
+          0,
+          7250
+        ],
+        [
+          "A",
+          1,
+          562,
+          7266
+        ],
+        [
+          "B",
+          1,
+          562,
+          7266
+        ],
+        [
+          "C",
+          1,
+          594,
+          7281
+        ]
+      ],
+      "heads": {
+        "A": {
+          "seq": 56,
+          "sha256": "8dac4e41b9aa0ba360f326167932255a3bf131c5c1c1d043978b264922ba9e81"
+        },
+        "B": {
+          "seq": 52,
+          "sha256": "ed051c043b6e784e41b0a60166d8b3c7fd747be3f822bb3192626bc9da39b065"
+        },
+        "C": {
+          "seq": 50,
+          "sha256": "16b98462dab529f09fd23ee41d4f640653b082eba9c494786849ef0d65da81bb"
+        },
+        "G": {
+          "seq": 112,
+          "sha256": "2b7e5622f2ea3b0e1a8ab974411dd5e6516e904ae25ed31ca82148d2d2da9014"
+        }
+      },
+      "outage": {},
+      "grant_commit": {
+        "at_ms": 4891,
+        "boot_id": "9351c3db33ec41b1b13e545feb366b82",
+        "seq": 73,
+        "sha256": "f984b12537ee2a980028149237f33ec405ae986533bb364275257a0714eabc6b"
+      },
+      "precheck": {
+        "accepted_ms": 5062,
+        "ack_ignored_ms": [
+          3781,
+          3953,
+          4125,
+          4297,
+          4469,
+          4516,
+          4531,
+          4609,
+          4641,
+          4687,
+          4719,
+          4906,
+          5078,
+          5266,
+          5437,
+          5594,
+          5766,
+          5969,
+          6125,
+          6281,
+          6484,
+          6625,
+          6828,
+          6969
+        ],
+        "first_work_ms": 5312,
+        "grant_ms": 4891,
+        "hops": [
+          {
+            "attempt_ms": 4484,
+            "destination": "G",
+            "phase": "offer",
+            "received_ms": 4500,
+            "source": "A"
+          },
+          {
+            "attempt_ms": 4656,
+            "destination": "B",
+            "phase": "ask",
+            "received_ms": 4672,
+            "source": "G"
+          },
+          {
+            "attempt_ms": 4687,
+            "destination": "G",
+            "phase": "ready",
+            "received_ms": 4687,
+            "source": "B"
+          },
+          {
+            "attempt_ms": 4719,
+            "destination": "A",
+            "phase": "confirm",
+            "received_ms": 4719,
+            "source": "G"
+          }
+        ],
+        "offer_id": "0ea4d75f0ebfd065edbe59bbd22c64b49d4c3f6af2cabe3d9b87dcff5e736a7b",
+        "outcome": "consumed",
+        "proposal_ms": 4891,
+        "release_ms": 4891,
+        "released_count": 7
+      },
+      "units": {
+        "blue": {
+          "verified_ms": 7094,
+          "local_completed_ms": 6953,
+          "grants": [
+            {
+              "at_ms": 4891,
+              "completed": 7,
+              "from_node": "A",
+              "owner_epoch": 2,
+              "release_seq": 9,
+              "to_node": "B",
+              "values": [
+                0,
+                1,
+                2,
+                0,
+                1,
+                2,
+                1
+              ]
+            }
+          ],
+          "duplicates": 59,
+          "final_node": "B",
+          "offline_work": 0,
+          "offline_wait": 0
+        },
+        "green": {
+          "verified_ms": 3797,
+          "local_completed_ms": 3687,
+          "grants": [],
+          "duplicates": 0,
+          "final_node": "B",
+          "offline_work": 0,
+          "offline_wait": 0
+        },
+        "red": {
+          "verified_ms": 4547,
+          "local_completed_ms": 4531,
+          "grants": [],
+          "duplicates": 0,
+          "final_node": "C",
+          "offline_work": 0,
+          "offline_wait": 0
+        }
+      }
+    },
+    {
+      "series": "r2",
+      "case": "dark",
+      "run_id": "630c867bd179412f87f0fd7753294409",
+      "passed": true,
+      "verified": 3,
+      "faults": [],
+      "outcome": "timed_out",
+      "processes": [
+        [
+          "G",
+          1,
+          16,
+          1828
+        ],
+        [
+          "A",
+          1,
+          578,
+          9313
+        ],
+        [
+          "B",
+          1,
+          578,
+          9313
+        ],
+        [
+          "C",
+          1,
+          594,
+          9328
+        ],
+        [
+          "G",
+          1,
+          5453,
+          9328
+        ]
+      ],
+      "heads": {
+        "A": {
+          "seq": 44,
+          "sha256": "f1066351e6e50ae9c2c8bfb7d3e6437a85212167f0b4f73c26059d36e1d6ffa9"
+        },
+        "B": {
+          "seq": 42,
+          "sha256": "68865749ab3e7e58ebe4b39d08968623de4b31e10b91221f8c8ecbeeeb5c2856"
+        },
+        "C": {
+          "seq": 42,
+          "sha256": "c77b63196e0f1e8bd11d9de8b56986c626722ba7ab59fbc3bfa7728542b8428d"
+        },
+        "G": {
+          "seq": 71,
+          "sha256": "89ae914e3d8177ab39d1c86453017d564a5d549f41c9e6f9ab41c1880fd68b26"
+        }
+      },
+      "outage": {
+        "after_exit_ms": 1828,
+        "before_start_ms": 5438,
+        "ground_head": "9569c4e50fd6204b16c08d6765112f348c262215d78ba6008e7b1a2b6a332ac9",
+        "ground_seq": 13,
+        "unchanged": true
+      },
+      "grant_commit": null,
+      "precheck": {
+        "accepted_ms": null,
+        "ack_ignored_ms": [],
+        "first_work_ms": null,
+        "grant_ms": null,
+        "hops": [
+          {
+            "attempt_ms": 3094,
+            "destination": "G",
+            "phase": "offer",
+            "received_ms": null,
+            "source": "A"
+          }
+        ],
+        "offer_id": "14f0dc5a53679c1657a027656432ff750ee632745af4e22aafbd62f197f1a626",
+        "outcome": "timed_out",
+        "proposal_ms": null,
+        "release_ms": null,
+        "released_count": null
+      },
+      "units": {
+        "blue": {
+          "verified_ms": 9188,
+          "local_completed_ms": 9125,
+          "grants": [],
+          "duplicates": 0,
+          "final_node": "A",
+          "offline_work": 2,
+          "offline_wait": 5
+        },
+        "green": {
+          "verified_ms": 6188,
+          "local_completed_ms": 4094,
+          "grants": [],
+          "duplicates": 0,
+          "final_node": "B",
+          "offline_work": 4,
+          "offline_wait": 0
+        },
+        "red": {
+          "verified_ms": 6203,
+          "local_completed_ms": 5141,
+          "grants": [],
+          "duplicates": 0,
+          "final_node": "C",
+          "offline_work": 6,
+          "offline_wait": 0
+        }
+      }
+    },
+    {
+      "series": "r2",
+      "case": "cancel",
+      "run_id": "71c0d635f5114fbabaf37d51375d9f8e",
+      "passed": true,
+      "verified": 3,
+      "faults": [],
+      "outcome": "reboot",
+      "processes": [
+        [
+          "G",
+          1,
+          0,
+          8937
+        ],
+        [
+          "A",
+          75,
+          609,
+          4828
+        ],
+        [
+          "B",
+          1,
+          625,
+          8937
+        ],
+        [
+          "C",
+          1,
+          640,
+          8953
+        ],
+        [
+          "A",
+          1,
+          4828,
+          8953
+        ]
+      ],
+      "heads": {
+        "A": {
+          "seq": 66,
+          "sha256": "fe9059d812dd69c910581fe1d274cb74893e7461cfb55ce756a709bb406eceb2"
+        },
+        "B": {
+          "seq": 66,
+          "sha256": "32c34ed04433b51b631116583962f37ae2a7f02edb05d475dc37600ccadb6696"
+        },
+        "C": {
+          "seq": 64,
+          "sha256": "931da1f2a980be8bc1e001288acca75457bdaf5f4fd88b0b1aeeb0f5cb482fe5"
+        },
+        "G": {
+          "seq": 138,
+          "sha256": "9e8b730b02bce8bca086f302f8d883b43b3a1826a98875f4f70b5f9dcdfc66dc"
+        }
+      },
+      "outage": {},
+      "grant_commit": null,
+      "precheck": {
+        "accepted_ms": null,
+        "ack_ignored_ms": [
+          3828,
+          4000,
+          4156,
+          4328,
+          4547,
+          4594,
+          4640,
+          4687,
+          4734,
+          4781,
+          5547,
+          5703,
+          5875,
+          6047,
+          6219,
+          6390,
+          6562,
+          6734,
+          6906,
+          7078
+        ],
+        "first_work_ms": null,
+        "grant_ms": null,
+        "hops": [
+          {
+            "attempt_ms": 4531,
+            "destination": "G",
+            "phase": "offer",
+            "received_ms": 4547,
+            "source": "A"
+          },
+          {
+            "attempt_ms": 4703,
+            "destination": "B",
+            "phase": "ask",
+            "received_ms": 4719,
+            "source": "G"
+          },
+          {
+            "attempt_ms": 4734,
+            "destination": "G",
+            "phase": "ready",
+            "received_ms": 4734,
+            "source": "B"
+          },
+          {
+            "attempt_ms": 4765,
+            "destination": "A",
+            "phase": "confirm",
+            "received_ms": 4781,
+            "source": "G"
+          }
+        ],
+        "offer_id": "4246c79686caab26b6939f18529ed87e0c26e0e963d9bdfada3e7cb975d0ec42",
+        "outcome": "reboot",
+        "proposal_ms": null,
+        "release_ms": null,
+        "released_count": null
+      },
+      "units": {
+        "blue": {
+          "verified_ms": 8781,
+          "local_completed_ms": 8781,
+          "grants": [],
+          "duplicates": 50,
+          "final_node": "A",
+          "offline_work": 0,
+          "offline_wait": 0
+        },
+        "green": {
+          "verified_ms": 3797,
+          "local_completed_ms": 3672,
+          "grants": [],
+          "duplicates": 0,
+          "final_node": "B",
+          "offline_work": 0,
+          "offline_wait": 0
+        },
+        "red": {
+          "verified_ms": 4515,
+          "local_completed_ms": 4484,
+          "grants": [],
+          "duplicates": 0,
+          "final_node": "C",
+          "offline_work": 0,
+          "offline_wait": 0
+        }
+      }
+    },
+    {
+      "series": "r2",
+      "case": "restart",
+      "run_id": "9d503d26ed49428dbc6e3d4ab184d99d",
+      "passed": true,
+      "verified": 3,
+      "faults": [],
+      "outcome": "consumed",
+      "processes": [
+        [
+          "G",
+          1,
+          16,
+          5094
+        ],
+        [
+          "A",
+          76,
+          672,
+          5047
+        ],
+        [
+          "B",
+          77,
+          688,
+          8344
+        ],
+        [
+          "C",
+          1,
+          719,
+          11141
+        ],
+        [
+          "A",
+          1,
+          5125,
+          11141
+        ],
+        [
+          "G",
+          74,
+          6078,
+          7156
+        ],
+        [
+          "G",
+          1,
+          7188,
+          11141
+        ],
+        [
+          "B",
+          1,
+          8360,
+          11156
+        ]
+      ],
+      "heads": {
+        "A": {
+          "seq": 68,
+          "sha256": "79c9c7fd7a422488261c39083562fab3e1e400ccaeaa414d7870442a96181dbb"
+        },
+        "B": {
+          "seq": 65,
+          "sha256": "712c476108a2a2f5456b4dacda1055a5035effc809ea0921fa5899a0f9149fc5"
+        },
+        "C": {
+          "seq": 66,
+          "sha256": "e5d4264901e686f3e9f4e720ba12814cc22df82bb983ad5bb6ba637232efb6d9"
+        },
+        "G": {
+          "seq": 126,
+          "sha256": "dd5eb59cf77ec3e63a136709b74b497df566b39a3b00f6cb01d5ea4aa76f9038"
+        }
+      },
+      "outage": {
+        "after_exit_ms": 5094,
+        "before_start_ms": 6078,
+        "ground_head": "0019a5ce73d30770d14cb2604cb6060369891a96a85ffcfafd64fcc16388e7c4",
+        "ground_seq": 70,
+        "unchanged": true
+      },
+      "grant_commit": {
+        "at_ms": 7110,
+        "boot_id": "605b5889afc2487e93ba39c67c688d40",
+        "seq": 74,
+        "sha256": "ae1feeea1bd77ad743cf3867d9d163e3d7f36b3ca7449b174d04b4642eac3a97"
+      },
+      "precheck": {
+        "accepted_ms": 8313,
+        "ack_ignored_ms": [
+          3953,
+          4141,
+          4281,
+          4485,
+          4641,
+          4672,
+          4719,
+          4766,
+          4813,
+          4860
+        ],
+        "first_work_ms": 9360,
+        "grant_ms": 7110,
+        "hops": [
+          {
+            "attempt_ms": 4610,
+            "destination": "G",
+            "phase": "offer",
+            "received_ms": 4641,
+            "source": "A"
+          },
+          {
+            "attempt_ms": 4797,
+            "destination": "B",
+            "phase": "ask",
+            "received_ms": 4813,
+            "source": "G"
+          },
+          {
+            "attempt_ms": 4828,
+            "destination": "G",
+            "phase": "ready",
+            "received_ms": 4828,
+            "source": "B"
+          },
+          {
+            "attempt_ms": 4844,
+            "destination": "A",
+            "phase": "confirm",
+            "received_ms": 4860,
+            "source": "G"
+          }
+        ],
+        "offer_id": "64e947e5255708a2b78870656802b9db12712f733fe1f108d725eb39cef1885d",
+        "outcome": "consumed",
+        "proposal_ms": 7110,
+        "release_ms": 5016,
+        "released_count": 7
+      },
+      "units": {
+        "blue": {
+          "verified_ms": 11031,
+          "local_completed_ms": 11000,
+          "grants": [
+            {
+              "at_ms": 7110,
+              "completed": 7,
+              "from_node": "A",
+              "owner_epoch": 2,
+              "release_seq": 9,
+              "to_node": "B",
+              "values": [
+                0,
+                1,
+                2,
+                0,
+                1,
+                2,
+                1
+              ]
+            }
+          ],
+          "duplicates": 21,
+          "final_node": "B",
+          "offline_work": 0,
+          "offline_wait": 0
+        },
+        "green": {
+          "verified_ms": 3922,
+          "local_completed_ms": 3813,
+          "grants": [],
+          "duplicates": 0,
+          "final_node": "B",
+          "offline_work": 0,
+          "offline_wait": 0
+        },
+        "red": {
+          "verified_ms": 4625,
+          "local_completed_ms": 4610,
+          "grants": [],
+          "duplicates": 1,
+          "final_node": "C",
+          "offline_work": 0,
+          "offline_wait": 0
+        }
+      }
+    },
+    {
+      "series": "r3",
+      "case": "normal",
+      "run_id": "704b071c75294be2839d654fc81f56ec",
+      "passed": true,
+      "verified": 3,
+      "faults": [],
+      "outcome": "consumed",
+      "processes": [
+        [
+          "G",
+          1,
+          0,
+          7407
+        ],
+        [
+          "A",
+          1,
+          672,
+          7422
+        ],
+        [
+          "B",
+          1,
+          688,
+          7422
+        ],
+        [
+          "C",
+          1,
+          704,
+          7438
+        ]
+      ],
+      "heads": {
+        "A": {
+          "seq": 54,
+          "sha256": "4efe8ade57b7bccb75cad5316b0ba14115a697076385110a61b1ace71a0c99bd"
+        },
+        "B": {
+          "seq": 53,
+          "sha256": "1d5dd6bb33e9c12809e33b70a8b6ca716bdded9bd3ce132dae3a4b8e59f34258"
+        },
+        "C": {
+          "seq": 51,
+          "sha256": "6e211999fb375b5f85e93b3a40b1c018eea5818505e9a02d1690f80707e51af2"
+        },
+        "G": {
+          "seq": 111,
+          "sha256": "1eb725e9eb03b0f5686bcf452ee4d97c8c3aab29ffb33ba73874b2acdfa839ed"
+        }
+      },
+      "outage": {},
+      "grant_commit": {
+        "at_ms": 5000,
+        "boot_id": "3fa836c13d944e049967144542d528a3",
+        "seq": 71,
+        "sha256": "5e5c212430a8434ad9a084fbfce89220615eb0c4875aecb0f66bcf784b2fa437"
+      },
+      "precheck": {
+        "accepted_ms": 5157,
+        "ack_ignored_ms": [
+          3938,
+          4125,
+          4266,
+          4469,
+          4672,
+          4688,
+          4750,
+          4797,
+          4844,
+          5016,
+          5188,
+          5360,
+          5547,
+          5704,
+          5875,
+          6047,
+          6235,
+          6407,
+          6563,
+          6735,
+          6922,
+          7079
+        ],
+        "first_work_ms": 5454,
+        "grant_ms": 5000,
+        "hops": [
+          {
+            "attempt_ms": 4625,
+            "destination": "G",
+            "phase": "offer",
+            "received_ms": 4657,
+            "source": "A"
+          },
+          {
+            "attempt_ms": 4750,
+            "destination": "B",
+            "phase": "ask",
+            "received_ms": 4750,
+            "source": "G"
+          },
+          {
+            "attempt_ms": 4782,
+            "destination": "G",
+            "phase": "ready",
+            "received_ms": 4797,
+            "source": "B"
+          },
+          {
+            "attempt_ms": 4844,
+            "destination": "A",
+            "phase": "confirm",
+            "received_ms": 4844,
+            "source": "G"
+          }
+        ],
+        "offer_id": "f375333c0938231d420d26fd0e95adc9dfcdf868cc10766b2069dd8e1ebc1b6a",
+        "outcome": "consumed",
+        "proposal_ms": 5000,
+        "release_ms": 5000,
+        "released_count": 7
+      },
+      "units": {
+        "blue": {
+          "verified_ms": 7188,
+          "local_completed_ms": 7110,
+          "grants": [
+            {
+              "at_ms": 5000,
+              "completed": 7,
+              "from_node": "A",
+              "owner_epoch": 2,
+              "release_seq": 9,
+              "to_node": "B",
+              "values": [
+                0,
+                1,
+                2,
+                0,
+                1,
+                2,
+                1
+              ]
+            }
+          ],
+          "duplicates": 55,
+          "final_node": "B",
+          "offline_work": 0,
+          "offline_wait": 0
+        },
+        "green": {
+          "verified_ms": 3922,
+          "local_completed_ms": 3829,
+          "grants": [],
+          "duplicates": 0,
+          "final_node": "B",
+          "offline_work": 0,
+          "offline_wait": 0
+        },
+        "red": {
+          "verified_ms": 4625,
+          "local_completed_ms": 4594,
+          "grants": [],
+          "duplicates": 0,
+          "final_node": "C",
+          "offline_work": 0,
+          "offline_wait": 0
+        }
+      }
+    },
+    {
+      "series": "r3",
+      "case": "restart",
+      "run_id": "8da4d5dd49434b13ae9ba6a4f6452796",
+      "passed": true,
+      "verified": 3,
+      "faults": [],
+      "outcome": "consumed",
+      "processes": [
+        [
+          "G",
+          1,
+          0,
+          4938
+        ],
+        [
+          "A",
+          76,
+          641,
+          4907
+        ],
+        [
+          "B",
+          77,
+          657,
+          8219
+        ],
+        [
+          "C",
+          1,
+          672,
+          11063
+        ],
+        [
+          "A",
+          1,
+          4985,
+          11079
+        ],
+        [
+          "G",
+          74,
+          5922,
+          7000
+        ],
+        [
+          "G",
+          1,
+          7032,
+          11079
+        ],
+        [
+          "B",
+          1,
+          8235,
+          11079
+        ]
+      ],
+      "heads": {
+        "A": {
+          "seq": 68,
+          "sha256": "66c806270f00103e0048555c50009605e9dbdb2a87e873f8a80dcad7bd878e40"
+        },
+        "B": {
+          "seq": 63,
+          "sha256": "11ef3e6fa6009b998ba941eff6d8cf89c0af79bc7c225ba9be5f6ff90e5a1c19"
+        },
+        "C": {
+          "seq": 67,
+          "sha256": "d980891cd6d15effc63f6da6d10719f3d61b978522f9660b067184d97757793c"
+        },
+        "G": {
+          "seq": 126,
+          "sha256": "2be9e948db0196e9e09699baff0953046f8ad1aba2181411ca73b287ddd92f15"
+        }
+      },
+      "outage": {
+        "after_exit_ms": 4938,
+        "before_start_ms": 5907,
+        "ground_head": "d5527c4cc6ac2dab45c21d749922c08adfb5ed75e4cdfc78f4f296350e80fe9e",
+        "ground_seq": 69,
+        "unchanged": true
+      },
+      "grant_commit": {
+        "at_ms": 6969,
+        "boot_id": "6712f80bd389405885e95f4fdd5aa6f4",
+        "seq": 73,
+        "sha256": "e7a0f8788df40ee7128841776deead30e6b3ff2919757dce6c34a2c915b9c41c"
+      },
+      "precheck": {
+        "accepted_ms": 8188,
+        "ack_ignored_ms": [
+          4016,
+          4157,
+          4485,
+          4532,
+          4594,
+          4750,
+          6813
+        ],
+        "first_work_ms": 9297,
+        "grant_ms": 6969,
+        "hops": [
+          {
+            "attempt_ms": 4469,
+            "destination": "G",
+            "phase": "offer",
+            "received_ms": 4485,
+            "source": "A"
+          },
+          {
+            "attempt_ms": 4516,
+            "destination": "B",
+            "phase": "ask",
+            "received_ms": 4516,
+            "source": "G"
+          },
+          {
+            "attempt_ms": 4547,
+            "destination": "G",
+            "phase": "ready",
+            "received_ms": 4547,
+            "source": "B"
+          },
+          {
+            "attempt_ms": 4579,
+            "destination": "A",
+            "phase": "confirm",
+            "received_ms": 4594,
+            "source": "G"
+          }
+        ],
+        "offer_id": "84ba8443eed490d68742e2ea774192a7667c2644c55de2bb03d2572964f13a93",
+        "outcome": "consumed",
+        "proposal_ms": 6969,
+        "release_ms": 4875,
+        "released_count": 7
+      },
+      "units": {
+        "blue": {
+          "verified_ms": 10954,
+          "local_completed_ms": 10938,
+          "grants": [
+            {
+              "at_ms": 6969,
+              "completed": 7,
+              "from_node": "A",
+              "owner_epoch": 2,
+              "release_seq": 9,
+              "to_node": "B",
+              "values": [
+                0,
+                1,
+                2,
+                0,
+                1,
+                2,
+                1
+              ]
+            }
+          ],
+          "duplicates": 17,
+          "final_node": "B",
+          "offline_work": 0,
+          "offline_wait": 0
+        },
+        "green": {
+          "verified_ms": 3844,
+          "local_completed_ms": 3672,
+          "grants": [],
+          "duplicates": 0,
+          "final_node": "B",
+          "offline_work": 0,
+          "offline_wait": 0
+        },
+        "red": {
+          "verified_ms": 4485,
+          "local_completed_ms": 4485,
+          "grants": [],
+          "duplicates": 0,
+          "final_node": "C",
+          "offline_work": 0,
+          "offline_wait": 0
+        }
+      }
+    }
+  ]
+}
