@@ -1,0 +1,220 @@
+{
+  "schema": "card-peers-reference-v1",
+  "live": false,
+  "execution_authorized": false,
+  "code": "0c7cae34af8460ff2ae37a618e6a9f4320cfe632",
+  "series": "runtime-peer-03",
+  "runs": [
+    {
+      "aligned_ms": 13578,
+      "case": "baseline",
+      "cumulative_cards_by_cutoff": {
+        "A": 4,
+        "B": 6,
+        "C": 8
+      },
+      "dark_ms": [
+        2297,
+        10312
+      ],
+      "disconnected_sorts": {
+        "A": 2,
+        "B": 5,
+        "C": 5
+      },
+      "execution_authorized": false,
+      "ground_verified_before_exit": 0,
+      "heads": {
+        "A": "ef263950eab9e273eafea68872d0eb37225a21ee79abe221a30bd9843c19dd5d",
+        "B": "0b5e4bbb36bf334c64fbca215cc0ff47ee6cd142c94642729b545121bdc053e2",
+        "C": "67c39a3d1949e1faaa1efb50e14186704a026fce33d7833fd2705b7573423868",
+        "G": "3c493789be1e736f466d11101c919a688fd412c5189ebd9a32594e88646f6da6"
+      },
+      "live": false,
+      "offline_completed": 2,
+      "passed": true,
+      "run_id": "600de95e839647b2a9e3090c1a0a50b3",
+      "schema": "card-peers-v1",
+      "sorted_cards": 26,
+      "successor": null,
+      "verified": 3,
+      "window_ms": 8000
+    },
+    {
+      "accept_ms": 2969,
+      "ack_ms": 2969,
+      "aligned_ms": 9344,
+      "bids": {
+        "B": 12,
+        "C": 10
+      },
+      "case": "peer-b",
+      "checkpoint": 5,
+      "cumulative_cards_by_cutoff": {
+        "A": 5,
+        "B": 13,
+        "C": 8
+      },
+      "dark_ms": [
+        969,
+        8969
+      ],
+      "disconnected_sorts": {
+        "A": 2,
+        "B": 10,
+        "C": 4
+      },
+      "duplicate_deliveries": 0,
+      "execution_authorized": false,
+      "ground_verified_before_exit": 0,
+      "heads": {
+        "A": "6c732e20f09bfc4bee91476e1c5c4bd797061a1c87920663889e04445093df13",
+        "B": "45c5be719813152e5dcb1d2e946122fb0e0e57c281db45ff7c20762e13e0c66d",
+        "C": "0f429a43cb64792526000bc67cb084a9a79f088cf550bcbda1c0a83ed9b93602",
+        "G": "91433f456eacee917f12fc62954771c61ddabb2071c1c1a7d2f6c8319cefedd9"
+      },
+      "last_sort_ms": 4985,
+      "live": false,
+      "offline_completed": 3,
+      "passed": true,
+      "release_ms": 2610,
+      "run_id": "0dee6472b9f64a6aa2e6a603242fe8c5",
+      "schema": "card-peers-v1",
+      "sends": 1,
+      "sorted_cards": 26,
+      "successor": "B",
+      "successor_cards": 7,
+      "verified": 3,
+      "window_ms": 8000
+    },
+    {
+      "accept_ms": 2969,
+      "ack_ms": 2969,
+      "aligned_ms": 9359,
+      "bids": {
+        "B": 10,
+        "C": 12
+      },
+      "case": "peer-c",
+      "checkpoint": 4,
+      "cumulative_cards_by_cutoff": {
+        "A": 4,
+        "B": 6,
+        "C": 16
+      },
+      "dark_ms": [
+        859,
+        8859
+      ],
+      "disconnected_sorts": {
+        "A": 2,
+        "B": 4,
+        "C": 13
+      },
+      "duplicate_deliveries": 0,
+      "execution_authorized": false,
+      "ground_verified_before_exit": 0,
+      "heads": {
+        "A": "cca8731bc2e303e4a1fcb84523fc260bff151195535c1349dd032baa0401e835",
+        "B": "94638c5f59fc61fb37fc1360d680689acfe9987294527d91b7b05eabe42f3f16",
+        "C": "2a93ad5dc7642f78c459d43a0b1cc7a9a9dfef02adf1d846c7a5eb96bc5490e2",
+        "G": "5f6aae32e608bdd626543b2b4cda55b921bb2160ce87f24c330a73514775721d"
+      },
+      "last_sort_ms": 5328,
+      "live": false,
+      "offline_completed": 3,
+      "passed": true,
+      "release_ms": 2688,
+      "run_id": "63c418d9bd5d4447b6cb71b7044ddfe9",
+      "schema": "card-peers-v1",
+      "sends": 1,
+      "sorted_cards": 26,
+      "successor": "C",
+      "successor_cards": 8,
+      "verified": 3,
+      "window_ms": 8000
+    },
+    {
+      "accept_ms": 3484,
+      "ack_ms": 4328,
+      "aligned_ms": 10047,
+      "bids": {
+        "B": 12,
+        "C": 10
+      },
+      "case": "restart",
+      "checkpoint": 5,
+      "cumulative_cards_by_cutoff": {
+        "A": 5,
+        "B": 13,
+        "C": 8
+      },
+      "dark_ms": [
+        1031,
+        9031
+      ],
+      "disconnected_sorts": {
+        "A": 2,
+        "B": 11,
+        "C": 4
+      },
+      "duplicate_deliveries": 1,
+      "execution_authorized": false,
+      "ground_verified_before_exit": 0,
+      "heads": {
+        "A": "45d4e0c8a4c5229a64a8d3cab61b845e1ba14355fe7f183b1b678e8ec531ef60",
+        "B": "f377951bb30d9cea721677535d9a5ba1139ded5f425d0c83e66586151dd85812",
+        "C": "03ffc3161f8a0ecd13aca602099951036461578358ac134f171436516122441a",
+        "G": "a42afe90eca90f1ae1be92a0a269cedcffe4100233ea42f9d55c225c618bfa6d"
+      },
+      "last_sort_ms": 6031,
+      "live": false,
+      "offline_completed": 3,
+      "passed": true,
+      "release_ms": 2641,
+      "run_id": "2dcbf25833ac494aafb6ec912e784400",
+      "schema": "card-peers-v1",
+      "sends": 3,
+      "sorted_cards": 26,
+      "successor": "B",
+      "successor_cards": 7,
+      "verified": 3,
+      "window_ms": 8000
+    },
+    {
+      "aligned_ms": 18313,
+      "case": "no-bid",
+      "cumulative_cards_by_cutoff": {
+        "A": 4,
+        "B": 6,
+        "C": 8
+      },
+      "dark_ms": [
+        6188,
+        14203
+      ],
+      "disconnected_sorts": {
+        "A": 2,
+        "B": 3,
+        "C": 5
+      },
+      "execution_authorized": false,
+      "ground_verified_before_exit": 0,
+      "heads": {
+        "A": "1c5931576bca6dbc15ba881094c8c312d456295e2dfe11f7f97e9f1c9bc9de7e",
+        "B": "5f2145647319199314ec9790b03476c56578072e328916281f8587d68f7c0a65",
+        "C": "d635c70802d3bf955aad74e708b795dc27b3c3f30c1c11a0b8bd8054404bf5d4",
+        "G": "9ecf0bdef0a35fbfab57575b33b8a8a169a07b757c1e7e70d49cf0fcaddb0be4"
+      },
+      "live": false,
+      "offline_completed": 2,
+      "passed": true,
+      "run_id": "ee8be91bfe6048c49dcdbeaac98dfe1f",
+      "schema": "card-peers-v1",
+      "sorted_cards": 26,
+      "successor": null,
+      "verified": 3,
+      "window_ms": 8000
+    }
+  ]
+}
