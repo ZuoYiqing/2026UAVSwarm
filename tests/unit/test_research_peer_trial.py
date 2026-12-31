@@ -37,6 +37,8 @@ def test_peer_restart_during_ground_outage_and_offline_replay(tmp_path):
     g, g2 = [p for p in lives if p["node"] == "G"]
     start, end = trial["dark_ms"]
     assert start == g["exited_ms"] < g2["started_ms"] == end
+    assert end - start >= summary["window_ms"] == 8000
+    assert all(count > 0 for count in summary["disconnected_sorts"].values())
     assert g["exit_code"] != 0 and g2["exit_code"] == 0
     for node, code in (("A", 74), ("B", 75)):
         old, new = [p for p in lives if p["node"] == node]

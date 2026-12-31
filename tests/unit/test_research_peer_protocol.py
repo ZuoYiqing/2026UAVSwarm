@@ -1,9 +1,12 @@
 """Falsification cases for the private, offline card protocol."""
 from copy import deepcopy
+import time
 
 import pytest
 
 from uav_runtime.research import peer_protocol as p
+from uav_runtime.research.peer_actor import Actor
+from uav_runtime.research.process_store import Journal
 
 
 def sorted_events(node, count, *, inherited=0):
@@ -45,7 +48,7 @@ def test_offer_does_not_assign_or_use_silence_as_consent():
         p.choose(spec, q, bids, 2801)
     with pytest.raises(ValueError):
         p.choose(spec, q, {**bids, "C": dict(bids["C"], finished=False)}, 1400)
-    assert not p.local_spec(spec, "A")["capacities"].keys() & {"B", "C"}
+    assert p.local_spec(spec, "A")["capacities"] == {"A": 0}
 
 
 def test_sealed_transfer_survives_restart_but_not_retargeting():
@@ -124,3 +127,32 @@ def test_bad_evidence_cannot_be_washed_out_by_retries(fault):
     for packet in original.values():
         p.ingest(spec, g, packet)
     assert not g["verified"] and not g["aligned"]
+
+
+def test_offline_peer_refuses_stale_session_and_unpromised_transfer(tmp_path):
+    spec, logs = fixture()
+    local = p.local_spec(spec, "B")
+    config = dict(spec=local, node="B", boot_id="new", crash_at="", token="", create=True,
+                  root=str(tmp_path), origin_ns=time.monotonic_ns() - 3_000_000_000)
+    msg = dict(run_id=spec["run_id"], src="A", dst="B", target_boot="new",
+               boot="A", body=dict(kind="deliver", deal=logs["A"][-1]["deal"]))
+    with Journal(tmp_path / "b.db", p.binding(local, "B"), create=True) as journal:
+        actor = Actor(config, journal)
+        for bad in (dict(msg, target_boot="old"), dict(msg, run_id="wrong"), msg):
+            assert actor.receive(bad)["body"]["refused"] is True
+            assert actor.state["accepted"] is None and not actor.state["work"]
+        question = p.offer(spec, "A", actor.now(), [p.value("blue", 0)])
+        reply = actor.receive(dict(msg, body=dict(kind="ask", offer=question)))
+        assert reply["body"]["finished"] is False and reply["body"]["available"] == 0
+
+
+def test_new_owner_may_be_missing_forever_without_ground_fabricating_success():
+    spec, logs = fixture()
+    state = p.ground()
+    for n in ("A", "C", "B"):
+        events = logs[n][:6] if n == "B" else logs[n]
+        p.ingest(spec, state, p.report(spec, n, events))
+    assert state["verified"] == ["green", "red"]
+    assert set(state["fresh"]) == set("ABC") and not state["aligned"]
+    p.ingest(spec, state, p.report(spec, "B", logs["B"][:-1]))
+    assert "blue" not in state["verified"] and not state["aligned"]

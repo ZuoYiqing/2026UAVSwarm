@@ -145,7 +145,7 @@ class Actor:
             return
         if p.choose(self.spec, question, bids, now) is None:
             s["offline_done"] = True
-            self.save("no_capacity", offer=question, bids=bids)
+            self.save("no_capacity", offer=question, bids=bids, decision_ms=now)
             return
         deal = p.release(self.spec, question, bids, now)
         s.update(released=deal, offline_done=True)

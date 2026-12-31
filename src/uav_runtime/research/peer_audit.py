@@ -174,13 +174,22 @@ def _review(root):
     logs = {n: read_journal(root / n / "journal.db", p.binding(spec, n)) for n in "ABCG"}
     start, end = trial["dark_ms"]
     _lifetimes(trial, logs, start, end)
+    # Early probes ended on local quiescence; never report those as fixed-window.
+    window = trial.get("window_ms")
+    if window is not None:
+        require(window == 8000 and start + window <= end, "incomplete_window")
+    cutoff = start + window if window is not None else end
     state, receipts = _ground(spec, logs)
     local, offline, bids, sends = {}, {}, {}, {}
     for n in p.PRIMARY:
         local[n], bids[n], sends[n] = _station(spec, n, logs[n], receipts)
-        rows = [r for r in logs[n] if start <= r["at_ms"] <= end]
-        require(rows and not any(r["kind"] == "contact" for r in rows)
-                and any(r["kind"] == "sort" for r in rows), "no_independent_work")
+        # A reply already committed by G can arrive at the same coarse clock
+        # tick as wait(). It cannot refresh contact beyond that old commit.
+        rows = [r for r in logs[n] if start < r["at_ms"] < cutoff]
+        require(all(r["state"]["last_contact"] <= start for r in rows)
+                and any(r["kind"] == "sort" and r["state"]["work"][-1]["at"] > start
+                        and not r["state"]["work"][-1]["view"]["connected"]
+                        for r in rows), "no_independent_work")
         offline[n] = p.report(spec, n, rows[-1]["state"]["work"])
     completed = p.reconcile(spec, offline)
     require(state["aligned"] and state["verified"] == p.reconcile(spec, local)
@@ -190,17 +199,19 @@ def _review(root):
         blocked = "wait" if case == "baseline" else "no_capacity"
         require(completed == ["green", "red"] and not sends["A"]
                 and not p.validate_report(spec, local["A"])["deal"]
-                and any(r["kind"] == blocked and start <= r["at_ms"] <= end for r in logs["A"]),
+                and any(r["kind"] == blocked and start < r["at_ms"] < cutoff for r in logs["A"]),
                 "bad_control")
         if case == "no-bid":
             for row in logs["A"]:
                 if row["kind"] == blocked:
                     record = row["state"]["record"]
-                    require(all(compact_digest(b) in bids[n] for n, b in record["bids"].items())
-                            and p.choose(spec, record["offer"], record["bids"], row["at_ms"]) is None,
+                    decided = record.get("decision_ms", row["at_ms"])
+                    require(start < decided <= row["at_ms"] < cutoff
+                            and all(bids[n][compact_digest(b)] <= decided for n, b in record["bids"].items())
+                            and p.choose(spec, record["offer"], record["bids"], decided) is None,
                             "false_decline")
     else:
-        handoff = _handoff(spec, logs, bids, sends["A"], start, end)
+        handoff = _handoff(spec, logs, bids, sends["A"], start + 1, cutoff - 1)
         require(len(completed) == 3 and handoff["successor"] == ("C" if case == "peer-c" else "B"),
                 "wrong_or_incomplete_handoff")
     sorted_cards = sum(r["kind"] == "sort" for n in p.PRIMARY for r in logs[n])
@@ -208,7 +219,12 @@ def _review(root):
     aligned_at = next(r["at_ms"] for r in logs["G"] if r["state"]["aligned"])
     return dict(schema=p.SCHEMA, run_id=spec["run_id"], case=case, passed=True,
                 live=False, execution_authorized=False, dark_ms=[start, end],
-                offline_completed=len(completed), ground_verified_before_exit=0,
+                window_ms=window, offline_completed=len(completed), ground_verified_before_exit=0,
+                cumulative_cards_by_cutoff={
+                    n: sum(e["kind"] == "sort" for e in offline[n]["events"]) for n in offline},
+                disconnected_sorts={n: sum(e["kind"] == "sort" and e["at"] > start
+                                            and not e["view"]["connected"]
+                                            for e in offline[n]["events"]) for n in offline},
                 verified=len(state["verified"]), aligned_ms=aligned_at,
                 sorted_cards=sorted_cards, heads={n: rows[-1]["sha256"] for n, rows in logs.items()},
                 **handoff)

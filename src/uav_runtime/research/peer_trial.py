@@ -17,6 +17,7 @@ from .process_store import read_latest
 
 CASES = ("peer-b", "peer-c", "restart", "no-bid", "baseline")
 _FAULTS = {"A": ("release", 74), "B": ("accept", 75)}
+WINDOW_MS = 8000
 
 
 def _save(path, data):
@@ -116,16 +117,6 @@ class Trial:
                 raise
             return False
 
-    def offline_done(self):
-        for node in "ABC":
-            row = self.latest(node)
-            if row["boot_id"] != self.active[node][1]["boot_id"]:
-                return False
-            state = row["state"]
-            if not state["offline_done"] or (node == "A" and state["released"] and not state["ack"]):
-                return False
-        return True
-
     def reconciled(self):
         return self.latest("G")["state"]["aligned"] and all(
             self.latest(node)["state"]["online"] for node in "ABC")
@@ -145,7 +136,10 @@ class Trial:
             self.dark_ms.append(stopped["exited_ms"])
             self.frozen_head = self.latest("G")["sha256"]
             restarting = self.spec["case"] == "restart"
-            self.wait(self.offline_done, "offline_work", restarting=restarting)
+            # Identical observation horizon for every treatment. Don't use
+            # task progress, receipt times or a successful handoff to end it.
+            self.wait(lambda: self.now() >= self.dark_ms[0] + WINDOW_MS,
+                      "blackout_window", restarting=restarting)
             if restarting and any(sum(p["node"] == n for p in self.processes) != 2 for n in _FAULTS):
                 raise RuntimeError("missing_peer_fault")
             if self.latest("G")["sha256"] != self.frozen_head:
@@ -161,7 +155,7 @@ class Trial:
                 self.reap(node, stop=True)
             _save(self.root / "trial.json", dict(
                 spec=self.spec, processes=self.processes, dark_ms=self.dark_ms,
-                frozen_head=self.frozen_head, execution_authorized=False,
+                frozen_head=self.frozen_head, window_ms=WINDOW_MS, execution_authorized=False,
             ))
 
 
